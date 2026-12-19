@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 
 const jobs = new Map();
 const ytdlp = process.env.YTDLP_BINARY || "yt-dlp";
+const youtubeCompatArgs = ["--js-runtimes", "node", "--extractor-args", "youtube:player_client=web,mweb,tv"];
 const safeUrl = (value) => {
   try {
     const parsed = new URL(value);
@@ -34,7 +35,7 @@ const platformFrom = (url) => {
 
 export async function inspectVideo(input) {
   const url = safeUrl(input);
-  const info = await runJson(["--no-playlist", "--dump-single-json", "--no-warnings", url]);
+  const info = await runJson(["--no-playlist", "--dump-single-json", "--no-warnings", ...youtubeCompatArgs, url]);
   const formats = (info.formats || [])
     .filter((f) => f.vcodec !== "none" && f.height)
     .map((f) => ({
@@ -68,7 +69,7 @@ export async function createDownload({ url: input, formatId, downloadsDir }) {
   jobs.set(id, job);
   const existing = new Set(await readdir(downloadsDir));
   const output = join(downloadsDir, "%(title).80B [%(id)s].%(ext)s");
-  const args = ["--no-playlist", "-f", `${formatId}+bestaudio/best`, "--merge-output-format", "mp4", "--newline", "-o", output, url];
+  const args = ["--no-playlist", ...youtubeCompatArgs, "-f", `${formatId}+bestaudio/best`, "--merge-output-format", "mp4", "--newline", "-o", output, url];
   const child = spawn(ytdlp, args, { windowsHide: true });
   job.status = "downloading";
   let stderr = "";
