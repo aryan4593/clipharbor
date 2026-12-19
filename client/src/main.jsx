@@ -71,7 +71,7 @@ function App() {
     <section className="hero shell" id="top">
       <div className="eyebrow"><Sparkles size={14} /> Simple, local, yours</div>
       <h1>Save the videos<br/><i>you’re allowed to keep.</i></h1>
-      <p>Bring a link from your favorite platform, choose the best available quality, and save it directly to your own library.</p>
+      <p>Bring a link from your favorite platform, choose the best available quality, and save it directly to your browser.</p>
       <form className="url-form" onSubmit={analyze}>
         <Link size={20} /><input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="Paste a video link here…" aria-label="Video URL" />
         <button type="button" className="paste" onClick={paste}><Clipboard size={15} /> Paste</button>
@@ -98,7 +98,7 @@ function App() {
     </section>
 
     <section className="how shell" id="how"><div><span className="eyebrow"><Info size={14} /> The good kind of simple</span><h2>From link to library<br/>in a few moments.</h2></div><div className="steps"><p><b>01</b> Paste a supported public link</p><p><b>02</b> Choose from its available qualities</p><p><b>03</b> Save a permitted copy locally</p></div></section>
-    <footer className="shell"><span>© 2025 ClipHarbor</span><span>Self-hosted • Files never leave your machine</span></footer>
+    <footer className="shell"><span>© 2025 ClipHarbor</span><span>Browser delivery • Temporary server processing</span></footer>
     {toast && <div className="toast"><Check size={16}/>{toast}</div>}
   </main>;
 }
