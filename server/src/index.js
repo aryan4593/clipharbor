@@ -42,7 +42,7 @@ app.post("/api/downloads", async (req, res, next) => {
     if (typeof url !== "string" || typeof formatId !== "string") {
       return res.status(400).json({ error: "A video URL and quality are required." });
     }
-    res.status(202).json(createDownload({ url, formatId, downloadsDir }));
+    res.status(202).json(await createDownload({ url, formatId, downloadsDir }));
   } catch (error) {
     next(error);
   }

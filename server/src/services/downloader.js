@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
@@ -62,13 +61,12 @@ export async function inspectVideo(input) {
   };
 }
 
-export function createDownload({ url: input, formatId, downloadsDir }) {
+export async function createDownload({ url: input, formatId, downloadsDir }) {
   const url = safeUrl(input);
   const id = nanoid(10);
   const job = { id, url, formatId, status: "queued", progress: 0, createdAt: new Date().toISOString(), file: null, error: null };
   jobs.set(id, job);
-  const existing = new Set();
-  void readdir(downloadsDir).then((files) => files.forEach((file) => existing.add(file))).catch(() => {});
+  const existing = new Set(await readdir(downloadsDir));
   const output = join(downloadsDir, "%(title).80B [%(id)s].%(ext)s");
   const args = ["--no-playlist", "-f", `${formatId}+bestaudio/best`, "--merge-output-format", "mp4", "--newline", "-o", output, url];
   const child = spawn(ytdlp, args, { windowsHide: true });
