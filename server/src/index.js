@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createDownload, inspectVideo, listJobs } from "./services/downloader.js";
+import { createDownload, displayFileName, inspectVideo, listJobs } from "./services/downloader.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
@@ -74,7 +74,8 @@ app.get("/api/downloads/:id/file", (req, res, next) => {
   const job = listJobs().find((item) => item.id === req.params.id);
   if (!job?.fileName) return res.status(404).json({ error: "That completed download is no longer available." });
   const path = join(downloadsDir, job.fileName);
-  res.download(path, job.fileName, (error) => error && next(error));
+  if (!existsSync(path)) return res.status(404).json({ error: "That file is no longer on the server. Please start the download again." });
+  res.download(path, job.downloadName || displayFileName(job.fileName), (error) => error && !res.headersSent && next(error));
 });
 app.get("/api/library", async (_req, res, next) => {
   try {
@@ -82,7 +83,7 @@ app.get("/api/library", async (_req, res, next) => {
     const files = await Promise.all(names.map(async (name) => {
       const path = join(downloadsDir, name);
       const info = await stat(path);
-      return info.isFile() ? { name, size: info.size, modifiedAt: info.mtime.toISOString(), url: `/api/library/${encodeURIComponent(name)}` } : null;
+      return info.isFile() ? { name: displayFileName(name), size: info.size, modifiedAt: info.mtime.toISOString(), url: `/api/library/${encodeURIComponent(name)}` } : null;
     }));
     res.json({ files: files.filter(Boolean).sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)) });
   } catch (error) { next(error); }
@@ -90,7 +91,9 @@ app.get("/api/library", async (_req, res, next) => {
 app.get("/api/library/:name", (req, res, next) => {
   const name = req.params.name;
   if (!name || basename(name) !== name) return res.status(400).json({ error: "Invalid file name." });
-  res.download(join(downloadsDir, name), name, (error) => error && next(error));
+  const path = join(downloadsDir, name);
+  if (!existsSync(path)) return res.status(404).json({ error: "That file is no longer on the server." });
+  res.download(path, displayFileName(name), (error) => error && !res.headersSent && next(error));
 });
 
 app.use((error, _req, res, _next) => {

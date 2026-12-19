@@ -5,7 +5,28 @@ import { nanoid } from "nanoid";
 
 const jobs = new Map();
 const ytdlp = process.env.YTDLP_BINARY || "yt-dlp";
-const youtubeCompatArgs = ["--js-runtimes", "node", "--extractor-args", "youtube:player_client=web,mweb,tv"];
+const youtubeClients = process.env.YTDLP_YOUTUBE_CLIENTS || "web,mweb,tv";
+const isYouTubeUrl = (url) => {
+  const host = new URL(url).hostname.replace(/^www\./, "");
+  return host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be";
+};
+const baseYtdlpArgs = (url) => {
+  const args = ["--socket-timeout", "15"];
+  if (process.env.YTDLP_PROXY) args.push("--proxy", process.env.YTDLP_PROXY);
+  if (process.env.YTDLP_COOKIES_FILE) args.push("--cookies", process.env.YTDLP_COOKIES_FILE);
+  if (isYouTubeUrl(url)) {
+    args.push("--js-runtimes", "node", "--extractor-args", `youtube:player_client=${youtubeClients}`);
+  }
+  return args;
+};
+const formatYtdlpError = (raw, url) => {
+  const text = (raw || "").trim();
+  if (isYouTubeUrl(url) && /Failed to extract any player response|Sign in to confirm you['’]?re not a bot/i.test(text)) {
+    return "YouTube blocked this hosted server's datacenter IP from reading the video. Try another platform, run ClipHarbor locally, or configure YTDLP_PROXY / cookies on the server.";
+  }
+  return text;
+};
+export const displayFileName = (name) => name.replace(/^[A-Za-z0-9_-]{10}__/, "");
 const safeUrl = (value) => {
   try {
     const parsed = new URL(value);
@@ -35,7 +56,12 @@ const platformFrom = (url) => {
 
 export async function inspectVideo(input) {
   const url = safeUrl(input);
-  const info = await runJson(["--no-playlist", "--dump-single-json", "--no-warnings", ...youtubeCompatArgs, url]);
+  let info;
+  try {
+    info = await runJson(["--no-playlist", "--dump-single-json", "--no-warnings", ...baseYtdlpArgs(url), url]);
+  } catch (error) {
+    throw new Error(formatYtdlpError(error?.message, url) || "Could not inspect that video link.");
+  }
   const formats = (info.formats || [])
     .filter((f) => f.vcodec !== "none" && f.height)
     .map((f) => ({
@@ -65,11 +91,11 @@ export async function inspectVideo(input) {
 export async function createDownload({ url: input, formatId, downloadsDir }) {
   const url = safeUrl(input);
   const id = nanoid(10);
-  const job = { id, url, formatId, status: "queued", progress: 0, createdAt: new Date().toISOString(), fileName: null, downloadUrl: null, error: null };
+  const job = { id, url, formatId, status: "queued", progress: 0, createdAt: new Date().toISOString(), fileName: null, downloadName: null, downloadUrl: null, error: null };
   jobs.set(id, job);
-  const existing = new Set(await readdir(downloadsDir));
-  const output = join(downloadsDir, "%(title).80B [%(id)s].%(ext)s");
-  const args = ["--no-playlist", ...youtubeCompatArgs, "-f", `${formatId}+bestaudio/best`, "--merge-output-format", "mp4", "--newline", "-o", output, url];
+  const prefix = `${id}__`;
+  const output = join(downloadsDir, `${prefix}%(title).80B [%(id)s].%(ext)s`);
+  const args = ["--no-playlist", ...baseYtdlpArgs(url), "-f", `${formatId}+bestaudio/best`, "--merge-output-format", "mp4", "--newline", "-o", output, url];
   const child = spawn(ytdlp, args, { windowsHide: true });
   job.status = "downloading";
   let stderr = "";
@@ -81,13 +107,24 @@ export async function createDownload({ url: input, formatId, downloadsDir }) {
   child.stderr.on("data", (chunk) => { stderr += chunk; });
   child.on("error", (error) => { job.status = "failed"; job.error = error.message; });
   child.on("close", async (code) => {
-    if (code !== 0) { job.status = "failed"; job.error = stderr.trim() || `Download stopped (${code}).`; return; }
-    const nowFiles = await readdir(downloadsDir);
-    const name = nowFiles.find((file) => !existing.has(file));
-    job.status = "complete";
-    job.progress = 100;
-    job.fileName = name || null;
-    job.downloadUrl = name ? `/api/downloads/${id}/file` : null;
+    if (code !== 0) { job.status = "failed"; job.error = formatYtdlpError(stderr, url) || `Download stopped (${code}).`; return; }
+    try {
+      const nowFiles = await readdir(downloadsDir);
+      const name = nowFiles.find((file) => file.startsWith(prefix));
+      if (!name) {
+        job.status = "failed";
+        job.error = "Download finished, but the output file was not found.";
+        return;
+      }
+      job.status = "complete";
+      job.progress = 100;
+      job.fileName = name;
+      job.downloadName = displayFileName(name);
+      job.downloadUrl = `/api/downloads/${id}/file`;
+    } catch (error) {
+      job.status = "failed";
+      job.error = error?.message || "Could not read completed download.";
+    }
   });
   return job;
 }
