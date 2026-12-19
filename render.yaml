@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: clipharbor
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ANALYZE_RATE_LIMIT
+        value: "8"
+      - key: DOWNLOAD_RATE_LIMIT
+        value: "3"

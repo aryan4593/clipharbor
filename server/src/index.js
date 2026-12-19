@@ -1,6 +1,7 @@
 import "dotenv/config";
 import cors from "cors";
 import express from "express";
+import { rateLimit } from "express-rate-limit";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -13,7 +14,28 @@ const clientDist = join(root, "..", "client", "dist");
 const downloadsDir = join(root, "downloads");
 const app = express();
 
+const positiveInt = (value, fallback) => {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+};
+const requestWindow = 15 * 60 * 1000;
+const analyzeLimiter = rateLimit({
+  windowMs: requestWindow,
+  limit: positiveInt(process.env.ANALYZE_RATE_LIMIT, 8),
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Too many link checks. Please wait a few minutes and try again." }
+});
+const downloadLimiter = rateLimit({
+  windowMs: requestWindow,
+  limit: positiveInt(process.env.DOWNLOAD_RATE_LIMIT, 3),
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Too many download requests. Please wait a few minutes and try again." }
+});
+
 await mkdir(downloadsDir, { recursive: true });
+app.set("trust proxy", 1);
 app.use(cors());
 app.use(express.json({ limit: "16kb" }));
 
@@ -23,7 +45,7 @@ app.get("/api/health", async (_req, res) => {
   res.json({ ok: true, downloader: process.env.YTDLP_BINARY || "yt-dlp", fileCount });
 });
 
-app.post("/api/analyze", async (req, res, next) => {
+app.post("/api/analyze", analyzeLimiter, async (req, res, next) => {
   try {
     const { url } = req.body;
     if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
@@ -35,7 +57,7 @@ app.post("/api/analyze", async (req, res, next) => {
   }
 });
 
-app.post("/api/downloads", async (req, res, next) => {
+app.post("/api/downloads", downloadLimiter, async (req, res, next) => {
   try {
     const { url, formatId } = req.body;
     if (typeof url !== "string" || typeof formatId !== "string") {

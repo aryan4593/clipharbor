@@ -59,6 +59,14 @@ npm start
 
 The Express service serves the compiled interface at [http://localhost:8787](http://localhost:8787).
 
+## Free deployment: Render
+
+This repository includes a [`render.yaml`](render.yaml) Blueprint and Dockerfile for Render. Commit and push the project to a GitHub repository, then create a **New + → Blueprint** in Render and select the repository. Render detects the Blueprint, builds the Docker image, and gives the app an HTTPS `onrender.com` URL.
+
+The Blueprint chooses Render's Free plan and rate-limits link checks to 8 and download requests to 3 per IP every 15 minutes. You can adjust `ANALYZE_RATE_LIMIT` and `DOWNLOAD_RATE_LIMIT` in Render's Environment settings. This prevents the app from becoming an unrestricted public relay.
+
+Render's free service sleeps after 15 idle minutes and its filesystem is ephemeral, so the Activity library is cleared on redeploy/restart. This does not prevent an active visitor from selecting **Save to device** and downloading their completed file. It is suitable for a personal demo, not a production download service. [Render's free-service documentation](https://render.com/docs/free) explains the current limits.
+
 ## Project layout
 
 ```
