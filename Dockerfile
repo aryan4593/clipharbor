@@ -8,8 +8,8 @@ COPY . .
 RUN npm run build
 
 FROM node:22-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg python3 ca-certificates && rm -rf /var/lib/apt/lists/* \
-  && npm install -g yt-dlp
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg python3 python3-pip ca-certificates && rm -rf /var/lib/apt/lists/* \
+  && python3 -m pip install --no-cache-dir --break-system-packages yt-dlp
 WORKDIR /app
 COPY package*.json ./
 COPY server/package*.json ./server/
