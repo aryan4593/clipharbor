@@ -67,6 +67,8 @@ The Blueprint chooses Render's Free plan and rate-limits link checks to 8 and do
 
 Render's free service sleeps after 15 idle minutes and its filesystem is ephemeral, so the Activity library is cleared on redeploy/restart. This does not prevent an active visitor from selecting **Save to device** and downloading their completed file. It is suitable for a personal demo, not a production download service. [Render's free-service documentation](https://render.com/docs/free) explains the current limits.
 
+If YouTube blocks Render's datacenter IP, you can optionally configure `YTDLP_PROXY` (a residential/ISP proxy URL) or `YTDLP_COOKIES_BASE64` (base64-encoded Netscape cookies) in Render's Environment settings. The Docker image also bundles `bgutil-ytdlp-pot-provider` for automatic YouTube PO token generation.
+
 ## Project layout
 
 ```

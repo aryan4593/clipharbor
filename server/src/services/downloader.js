@@ -1,11 +1,23 @@
 import { spawn } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
 
 const jobs = new Map();
 const ytdlp = process.env.YTDLP_BINARY || "yt-dlp";
 const youtubeClients = process.env.YTDLP_YOUTUBE_CLIENTS || "web,mweb,tv";
+const potScript = [process.env.YTDLP_POT_SCRIPT, "/opt/pot/server/build/generate_once.js"].find((p) => p && existsSync(p)) || null;
+const cookiesFile = (() => {
+  if (process.env.YTDLP_COOKIES_FILE) return process.env.YTDLP_COOKIES_FILE;
+  if (!process.env.YTDLP_COOKIES_BASE64) return null;
+  try {
+    const target = join(tmpdir(), "clipharbor-ytdlp-cookies.txt");
+    writeFileSync(target, Buffer.from(process.env.YTDLP_COOKIES_BASE64, "base64"));
+    return target;
+  } catch { return null; }
+})();
 const isYouTubeUrl = (url) => {
   const host = new URL(url).hostname.replace(/^www\./, "");
   return host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be";
@@ -13,9 +25,10 @@ const isYouTubeUrl = (url) => {
 const baseYtdlpArgs = (url) => {
   const args = ["--socket-timeout", "15"];
   if (process.env.YTDLP_PROXY) args.push("--proxy", process.env.YTDLP_PROXY);
-  if (process.env.YTDLP_COOKIES_FILE) args.push("--cookies", process.env.YTDLP_COOKIES_FILE);
+  if (cookiesFile) args.push("--cookies", cookiesFile);
   if (isYouTubeUrl(url)) {
     args.push("--js-runtimes", "node", "--extractor-args", `youtube:player_client=${youtubeClients}`);
+    if (potScript) args.push("--extractor-args", `youtubepot-bgutilscript:script_path=${potScript}`);
   }
   return args;
 };
