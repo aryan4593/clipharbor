@@ -64,7 +64,7 @@ export async function inspectVideo(input) {
 export async function createDownload({ url: input, formatId, downloadsDir }) {
   const url = safeUrl(input);
   const id = nanoid(10);
-  const job = { id, url, formatId, status: "queued", progress: 0, createdAt: new Date().toISOString(), file: null, error: null };
+  const job = { id, url, formatId, status: "queued", progress: 0, createdAt: new Date().toISOString(), fileName: null, downloadUrl: null, error: null };
   jobs.set(id, job);
   const existing = new Set(await readdir(downloadsDir));
   const output = join(downloadsDir, "%(title).80B [%(id)s].%(ext)s");
@@ -85,7 +85,8 @@ export async function createDownload({ url: input, formatId, downloadsDir }) {
     const name = nowFiles.find((file) => !existing.has(file));
     job.status = "complete";
     job.progress = 100;
-    job.file = name ? `/files/${encodeURIComponent(name)}` : null;
+    job.fileName = name || null;
+    job.downloadUrl = name ? `/api/downloads/${id}/file` : null;
   });
   return job;
 }

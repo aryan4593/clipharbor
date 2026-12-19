@@ -3,7 +3,7 @@ import cors from "cors";
 import express from "express";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDownload, inspectVideo, listJobs } from "./services/downloader.js";
 
@@ -16,7 +16,6 @@ const app = express();
 await mkdir(downloadsDir, { recursive: true });
 app.use(cors());
 app.use(express.json({ limit: "16kb" }));
-app.use("/files", express.static(downloadsDir, { fallthrough: false }));
 
 app.get("/api/health", async (_req, res) => {
   let fileCount = 0;
@@ -49,16 +48,27 @@ app.post("/api/downloads", async (req, res, next) => {
 });
 
 app.get("/api/downloads", (_req, res) => res.json({ jobs: listJobs() }));
+app.get("/api/downloads/:id/file", (req, res, next) => {
+  const job = listJobs().find((item) => item.id === req.params.id);
+  if (!job?.fileName) return res.status(404).json({ error: "That completed download is no longer available." });
+  const path = join(downloadsDir, job.fileName);
+  res.download(path, job.fileName, (error) => error && next(error));
+});
 app.get("/api/library", async (_req, res, next) => {
   try {
     const names = await readdir(downloadsDir);
     const files = await Promise.all(names.map(async (name) => {
       const path = join(downloadsDir, name);
       const info = await stat(path);
-      return info.isFile() ? { name, size: info.size, modifiedAt: info.mtime.toISOString(), url: `/files/${encodeURIComponent(name)}` } : null;
+      return info.isFile() ? { name, size: info.size, modifiedAt: info.mtime.toISOString(), url: `/api/library/${encodeURIComponent(name)}` } : null;
     }));
     res.json({ files: files.filter(Boolean).sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)) });
   } catch (error) { next(error); }
+});
+app.get("/api/library/:name", (req, res, next) => {
+  const name = req.params.name;
+  if (!name || basename(name) !== name) return res.status(400).json({ error: "Invalid file name." });
+  res.download(join(downloadsDir, name), name, (error) => error && next(error));
 });
 
 app.use((error, _req, res, _next) => {

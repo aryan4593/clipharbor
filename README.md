@@ -9,8 +9,8 @@ A polished, self-hosted downloader for videos you own or are permitted to save. 
 - Paste public video links from supported sites such as YouTube, Instagram, X, Facebook, TikTok, Vimeo, and more supported by `yt-dlp`
 - Inspect the title, creator, thumbnail, and every available video quality before saving
 - Automatically merges a compatible audio stream when a selected format is video-only
-- Live download progress and an in-browser local library
-- Runs fully on your machine; downloaded files are stored in `server/downloads`
+- Live download progress; completed jobs offer a **Save to device** browser download for the visitor
+- The server keeps a temporary/local copy in `server/downloads` so the visitor can download it
 - A ready-to-run Docker setup includes `yt-dlp` and FFmpeg
 
 ## Fastest start: Docker
