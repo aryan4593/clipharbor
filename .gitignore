@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+downloads/
+server/data/*.json
+*.log
+

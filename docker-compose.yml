@@ -1,0 +1,9 @@
+services:
+  clipharbor:
+    build: .
+    ports:
+      - "8787:8787"
+    volumes:
+      - ./server/downloads:/app/server/downloads
+    restart: unless-stopped
+

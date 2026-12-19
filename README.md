@@ -1,0 +1,79 @@
+# ClipHarbor
+
+A polished, self-hosted downloader for videos you own or are permitted to save. It discovers available source qualities, lets you choose one, and saves finished files to a local library.
+
+> **Use responsibly.** Only download content you own, have explicit permission to download, or which is available under a license that allows it. You are responsible for complying with copyright law and each platform’s terms of use. ClipHarbor does not bypass DRM, paywalls, or access restrictions.
+
+## Features
+
+- Paste public video links from supported sites such as YouTube, Instagram, X, Facebook, TikTok, Vimeo, and more supported by `yt-dlp`
+- Inspect the title, creator, thumbnail, and every available video quality before saving
+- Automatically merges a compatible audio stream when a selected format is video-only
+- Live download progress and an in-browser local library
+- Runs fully on your machine; downloaded files are stored in `server/downloads`
+- A ready-to-run Docker setup includes `yt-dlp` and FFmpeg
+
+## Fastest start: Docker
+
+Install [Docker Desktop](https://www.docker.com/products/docker-desktop/), then from this folder run:
+
+```powershell
+docker compose up --build
+```
+
+Open [http://localhost:8787](http://localhost:8787). Your finished files persist in `server/downloads`.
+
+## Local development
+
+### 1. Install prerequisites
+
+- Node.js 22+
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp#installation) available as `yt-dlp` on your PATH
+- [FFmpeg](https://ffmpeg.org/download.html) on your PATH (recommended; needed to merge separate video and audio streams)
+
+On Windows, a convenient installation is:
+
+```powershell
+winget install yt-dlp.yt-dlp
+winget install Gyan.FFmpeg
+```
+
+### 2. Install and run
+
+```powershell
+npm install
+npm run dev
+```
+
+Open [http://localhost:5173](http://localhost:5173). The Vite app proxies API requests to the Express service at port 8787.
+
+To point to a differently named downloader binary, copy `server/.env.example` to `server/.env` and set `YTDLP_BINARY`; then load those settings with your preferred environment manager, or set it in your shell before starting.
+
+## Production without Docker
+
+```powershell
+npm install
+npm run build
+npm start
+```
+
+The Express service serves the compiled interface at [http://localhost:8787](http://localhost:8787).
+
+## Project layout
+
+```
+client/               React + Vite interface
+server/src/           Express API and yt-dlp adapter
+server/downloads/     Completed files (created at runtime)
+```
+
+## API
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/analyze` | Reads public metadata and available qualities for `{ "url": "..." }` |
+| `POST /api/downloads` | Starts a save job for `{ "url": "...", "formatId": "..." }` |
+| `GET /api/downloads` | Returns active and recent job status |
+| `GET /api/library` | Lists locally saved files |
+
+The server starts a local `yt-dlp` process with an argument array (not a shell command), validates input as an `http`/`https` URL, and does not store login credentials. Private, restricted, or DRM-protected material will not be downloaded.

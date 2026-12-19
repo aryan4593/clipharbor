@@ -1,0 +1,17 @@
+{
+  "name": "clipharbor",
+  "private": true,
+  "version": "1.0.0",
+  "description": "A self-hosted social video downloader for content you are allowed to save.",
+  "workspaces": ["client", "server"],
+  "scripts": {
+    "dev": "concurrently -n server,client -c cyan,magenta \"npm run dev -w server\" \"npm run dev -w client\"",
+    "build": "npm run build -w client",
+    "start": "npm run start -w server",
+    "lint": "npm run lint -w client"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
+
