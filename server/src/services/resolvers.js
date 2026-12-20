@@ -142,25 +142,54 @@ export async function resolveTeraBox(rawUrl) {
     headers.Cookie = rawCookie.includes("=") ? rawCookie : `ndus=${rawCookie}`;
   }
 
-  const apiUrl = new URL(`https://${host}/share/list`);
-  apiUrl.searchParams.set("app_id", "250528");
-  apiUrl.searchParams.set("shorturl", shortKey);
-  apiUrl.searchParams.set("root", "1");
+  const fetchShareList = async (dirPath = null) => {
+    const apiUrl = new URL(`https://${host}/share/list`);
+    apiUrl.searchParams.set("app_id", "250528");
+    apiUrl.searchParams.set("shorturl", shortKey);
+    if (dirPath) {
+      apiUrl.searchParams.set("dir", dirPath);
+    } else {
+      apiUrl.searchParams.set("root", "1");
+    }
+    const { response, data } = await fetchJsonWithTimeout(apiUrl.href, { headers });
+    if (!response.ok || !data) {
+      throw Object.assign(new Error("TeraBox did not return a valid file list. Check that the link is public."), { status: 422 });
+    }
+    if (data.errno && data.errno !== 0) {
+      throw Object.assign(
+        new Error("TeraBox refused access to this share link. It may require login cookies (TERABOX_COOKIE) or a compatible TERABOX_API_URL."),
+        { status: 422 }
+      );
+    }
+    return Array.isArray(data.list) ? data.list : [];
+  };
 
-  const { response, data } = await fetchJsonWithTimeout(apiUrl.href, { headers });
-  if (!response.ok || !data) {
-    throw Object.assign(new Error("TeraBox did not return a valid file list. Check that the link is public."), { status: 422 });
-  }
-  if (data.errno && data.errno !== 0) {
-    throw Object.assign(
-      new Error("TeraBox refused access to this share link. It may require login cookies (TERABOX_COOKIE) or a compatible TERABOX_API_URL."),
-      { status: 422 }
-    );
+  const MAX_DEPTH = 3;
+  const MAX_DIRS = 12;
+  const visitedDirs = new Set();
+  const queue = [{ dir: null, depth: 0 }];
+  const allFiles = [];
+
+  while (queue.length > 0 && visitedDirs.size < MAX_DIRS) {
+    const { dir, depth } = queue.shift();
+    const key = dir || "__root__";
+    if (visitedDirs.has(key)) continue;
+    visitedDirs.add(key);
+
+    const entries = await fetchShareList(dir);
+    for (const entry of entries) {
+      if (entry && (entry.isdir === 1 || entry.isdir === "1")) {
+        if (depth < MAX_DEPTH && typeof entry.path === "string" && entry.path) {
+          queue.push({ dir: entry.path, depth: depth + 1 });
+        }
+      } else if (entry) {
+        allFiles.push(entry);
+      }
+    }
   }
 
-  const files = Array.isArray(data.list) ? data.list : [];
-  const candidates = files.filter(isVideoEntry);
-  const items = (candidates.length ? candidates : files)
+  const candidates = allFiles.filter(isVideoEntry);
+  const items = (candidates.length ? candidates : allFiles)
     .map((file) => normalizeCustomFile(file, "TeraBox", {
       Referer: `https://${host}/`,
       "User-Agent": DEFAULT_UA,
@@ -169,10 +198,10 @@ export async function resolveTeraBox(rawUrl) {
     .filter((item) => item.downloadUrl);
 
   if (!items.length) {
-    throw Object.assign(
-      new Error("No direct video link was exposed by TeraBox for this share. Configure TERABOX_COOKIE or TERABOX_API_URL to enable protected shares."),
-      { status: 422 }
-    );
+    const message = allFiles.length > 0
+      ? `Found ${allFiles.length} file(s) in this TeraBox share, but TeraBox omitted direct video links (dlink). Configure TERABOX_COOKIE or TERABOX_API_URL to enable downloads/streaming.`
+      : "No files were found in this TeraBox share folder.";
+    throw Object.assign(new Error(message), { status: 422 });
   }
   return items;
 }
