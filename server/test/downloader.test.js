@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
+import { createDownload, inspectVideo } from "../src/services/downloader.js";
+
+const url = "https://example.org/video";
+
+function mockDownloader(t) {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  const spawn = t.mock.method(childProcess, "spawn", () => child);
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return child;
+}
+
+test("an unknown file size is not a zero-byte download", async t => {
+  const child = mockDownloader(t);
+  const result = inspectVideo(url);
+  child.stdout.end(JSON.stringify({ formats: [{ format_id: "18", height: 360 }] }));
+  child.emit("close", 0);
+  assert.equal((await result).formats[0].size, "Unknown size");
+});
+
+test("YouTube uses yt-dlp's current player defaults unless explicitly configured", async t => {
+  const child = mockDownloader(t);
+  const result = inspectVideo("https://www.youtube.com/watch?v=YE7VzlLtp-4");
+  child.stdout.end(JSON.stringify({ formats: [{ format_id: "160", height: 144 }] }));
+  child.emit("close", 0);
+  assert.equal((await result).platform, "YouTube");
+  const args = childProcess.spawn.mock.calls[0].arguments[1];
+  assert.ok(args.includes("--js-runtimes"));
+  const clients = process.env.YTDLP_YOUTUBE_CLIENTS;
+  assert.equal(args.find(arg => arg.startsWith("youtube:player_client=")),
+    clients ? `youtube:player_client=${clients}` : undefined);
+});
+
+test("Instagram access errors explain what to do without leaking CLI instructions", async t => {
+  const child = mockDownloader(t);
+  const result = inspectVideo("https://www.instagram.com/reel/Chunk8-jurw/");
+  child.stderr.end("ERROR: [Instagram] Requested content is not available, rate-limit reached or login required. Use --cookies-from-browser");
+  child.emit("close", 1);
+  await assert.rejects(result, error => {
+    assert.equal(error.status, 422);
+    assert.match(error.message, /Instagram.*public/i);
+    assert.doesNotMatch(error.message, /--cookies/);
+    return true;
+  });
+});
+
+test("same-resolution choices keep full frame rate and prefer embedded audio", async t => {
+  const child = mockDownloader(t);
+  const result = inspectVideo("https://youtu.be/YE7VzlLtp-4");
+  child.stdout.end(JSON.stringify({ formats: [
+    { format_id: "602", height: 144, fps: 12, ext: "mp4", acodec: "none" },
+    { format_id: "160", height: 144, fps: 24, ext: "mp4", acodec: "none", filesize: 3753637 },
+    { format_id: "134", height: 360, fps: 24, ext: "mp4", acodec: "none" },
+    { format_id: "18", height: 360, fps: 24, ext: "mp4", acodec: "mp4a" },
+    { format_id: "243", height: 360, fps: 24, ext: "webm", acodec: "none" }
+  ] }));
+  child.emit("close", 0);
+  const { formats } = await result;
+  assert.deepEqual(formats.map(f => f.id), ["18", "243", "160"]);
+  assert.match(formats[2].size, /video only/i);
+});
+
+test("malformed downloader output rejects the request without crashing the server", async t => {
+  const child = mockDownloader(t);
+  const result = inspectVideo(url);
+  child.stdout.end("not JSON");
+  child.emit("close", 0);
+  await assert.rejects(result, /metadata/i);
+});
+
+test("the requested format is kept without separate audio and only the final file is published", async t => {
+  const child = mockDownloader(t);
+  const downloadsDir = await mkdtemp(join(tmpdir(), "clipharbor-test-"));
+  t.after(() => rm(downloadsDir, { recursive: true, force: true }));
+  const job = await createDownload({ url, formatId: "18", downloadsDir });
+  const args = childProcess.spawn.mock.calls[0].arguments[1];
+  assert.equal(args[args.indexOf("-f") + 1], "18+bestaudio/18");
+  const staging = dirname(args[args.indexOf("-o") + 1]);
+  const name = job.id + "__video.mp4";
+  await writeFile(join(staging, job.id + "__audio.part"), "unfinished");
+  await writeFile(join(staging, name), "complete");
+  assert.ok(!(await readdir(downloadsDir)).includes(name));
+  child.stdout.write("[down");
+  child.stdout.write("load] 42.5%\n");
+  assert.equal(job.progress, 42.5);
+  child.stdout.end("final:" + join(staging, name) + "\n");
+  child.emit("close", 0);
+  for (let i = 0; i < 100 && (await readdir(downloadsDir)).some(file => file.startsWith(".work-")); i++) await wait(10);
+  assert.equal(job.status, "complete", job.error);
+  assert.equal(job.downloadName, "video.mp4");
+  assert.deepEqual(await readdir(downloadsDir), [name]);
+});
+
+test("a missing downloader reports the startup error even after close", async t => {
+  const child = mockDownloader(t);
+  const job = await createDownload({ url, formatId: "18", downloadsDir: tmpdir() });
+  child.emit("error", Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }));
+  child.emit("close", -2);
+  assert.equal(job.status, "failed");
+  assert.match(job.error, /not installed/i);
+});

@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowDownToLine, Check, ChevronRight, Clipboard, Clock3, Download, ExternalLink, Film, Info, Link, LoaderCircle, LockKeyhole, Play, ShieldCheck, Sparkles, X } from "lucide-react";
+import {
+  AlertCircle, ArrowDownToLine, Check, CircleHelp, Clipboard, Download,
+  Film, FolderOpen, Link, LoaderCircle, LockKeyhole, RefreshCw, Search, ShieldCheck,
+} from "lucide-react";
+import marks from "./assets/platforms.svg";
 import "./styles.css";
 
 const platforms = ["YouTube", "Instagram", "TikTok", "X", "Facebook", "Vimeo"];
@@ -24,33 +28,41 @@ const api = async (path, options) => {
 
 function duration(seconds) {
   if (!seconds) return "Video";
-  const mins = Math.floor(seconds / 60);
-  return `${mins}:${String(Math.round(seconds % 60)).padStart(2, "0")}`;
+  const total = Math.round(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
 function App() {
-  const [url, setUrl] = useState("");
+  const [url, setUrlValue] = useState("");
   const [video, setVideo] = useState(null);
   const [selected, setSelected] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [jobs, setJobs] = useState([]);
-  const [library, setLibrary] = useState([]);
+  const [library, setLibrary] = useState(null);
   const [toast, setToast] = useState("");
+  const [starting, setStarting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [libraryError, setLibraryError] = useState("");
   const [slowNotice, setSlowNotice] = useState(false);
 
   const activeJobs = useMemo(() => jobs.filter((job) => ["queued", "downloading"].includes(job.status)), [jobs]);
-  async function refresh() {
-    if (typeof document !== "undefined" && document.hidden) return;
+  async function refresh(event) {
+    if (event) setRefreshing(true);
     try {
       const [jobData, fileData] = await Promise.all([api("/api/downloads"), api("/api/library")]);
       setJobs(jobData.jobs); setLibrary(fileData.files);
-    } catch { /* backend may still be starting */ }
+      setLibraryError("");
+    } catch {
+      setLibraryError("Couldn’t update downloads. Check the server and refresh.");
+    } finally {
+      if (event) setRefreshing(false);
+    }
   }
   useEffect(() => {
     refresh();
     const intervalMs = activeJobs.length > 0 ? 1800 : 15000;
-    const timer = setInterval(refresh, intervalMs);
+    const timer = setInterval(() => { if (!document.hidden) refresh(); }, intervalMs);
     return () => clearInterval(timer);
   }, [activeJobs.length]);
   useEffect(() => {
@@ -60,9 +72,18 @@ function App() {
   }, [loading]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(""), 2600); return () => clearTimeout(timer); }, [toast]);
 
+  function setUrl(value) {
+    setUrlValue(value);
+    setVideo(null);
+    setError("");
+  }
+
   async function analyze(event) {
     event.preventDefault();
-    if (!url.trim()) return setError("Paste a public video URL first.");
+    if (!url.trim()) {
+      event.currentTarget.querySelector("input").focus();
+      return setError("Paste a public video URL first.");
+    }
     setError(""); setLoading(true); setVideo(null);
     try {
       const result = await api("/api/analyze", { method: "POST", body: JSON.stringify({ url }) });
@@ -71,61 +92,166 @@ function App() {
     finally { setLoading(false); }
   }
   async function paste() {
-    try { setUrl(await navigator.clipboard.readText()); setToast("Link pasted"); }
-    catch { setToast("Paste permission was not available"); }
+    try { setUrl(await navigator.clipboard.readText()); }
+    catch { setToast("Clipboard unavailable. Paste the link in the URL field."); }
   }
   async function startDownload() {
-    if (!video || !selected) return;
+    if (!video || !selected || starting) return;
+    setStarting(true);
+    setError("");
     try {
-      await api("/api/downloads", { method: "POST", body: JSON.stringify({ url: video.sourceUrl, formatId: selected }) });
-      setToast("Download started — it will appear below shortly");
-      setVideo(null); setUrl(""); await refresh();
-      document.getElementById("library")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      const job = await api("/api/downloads", { method: "POST", body: JSON.stringify({ url: video.sourceUrl, formatId: selected }) });
+      setJobs(current => [job, ...current.filter(item => item.id !== job.id)]);
+      setUrl("");
+      document.getElementById("library")?.scrollIntoView({ block: "start" });
     } catch (err) { setError(err.message); }
+    finally { setStarting(false); }
   }
   const quality = video?.formats.find((format) => format.id === selected);
 
-  return <main>
-    <nav className="nav shell">
-      <a className="brand" href="#top"><span className="brand-mark"><ArrowDownToLine size={19} /></span>ClipHarbor</a>
-      <div className="nav-links"><a href="#how">How it works</a><a href="#library">Library</a></div>
-      <span className="private-pill"><LockKeyhole size={13} /> Private by design</span>
-    </nav>
+  const busy = loading || starting;
+  const recent = jobs.filter((job, index) => index < 5 || activeJobs.includes(job));
+  // A completed job already has a save link, so don't repeat it as a library file.
+  const jobPrefixes = recent.map(job => `/api/library/${job.id}__`);
+  const files = (library ?? []).filter(file =>
+    !jobPrefixes.some(prefix => file.url.startsWith(prefix)) &&
+    !/\.(part|ytdl)$/.test(file.name)
+  ).slice(0, 6);
 
-    <section className="hero shell" id="top">
-      <div className="eyebrow"><Sparkles size={14} /> Simple, local, yours</div>
-      <h1>Save the videos<br/><i>you’re allowed to keep.</i></h1>
-      <p>Bring a link from your favorite platform, choose the best available quality, and save it directly to your browser.</p>
-      <form className="url-form" onSubmit={analyze}>
-        <Link size={20} /><input type="url" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={url} onChange={(event) => setUrl(event.target.value)} placeholder="Paste a video link here…" aria-label="Video URL" />
-        <button type="button" className="paste" onClick={paste}><Clipboard size={15} /> Paste</button>
-        <button className="primary" disabled={loading}>{loading ? <LoaderCircle className="spin" size={18} /> : "Find video"}<ChevronRight size={17} /></button>
-      </form>
-      {slowNotice && <div className="slow-note">Waking up server &amp; checking link… this can take up to 30 seconds on first visit.</div>}
-      {error && <div className="error"><X size={16} /><span>{error}</span></div>}
-      <div className="platforms">{platforms.map((platform) => <span key={platform}>{platform}</span>)}<b>+ more</b></div>
-      <div className="consent"><ShieldCheck size={16} /> Only download content you own or have permission to save. Please respect copyright and each platform’s terms.</div>
-    </section>
+  return <>
+    <header id="top">
+      <nav className="shell" aria-label="Main">
+        <a className="brand" href="#top">
+          <svg viewBox="0 0 36 36" width="36" height="36" aria-hidden="true">
+            <path d="M18 3v16m-7-7 7 7 7-7M3 21q7.5 8 15 4 7.5-4 15 0M3 28q7.5 8 15 4 7.5-4 15 0" fill="none" stroke="currentColor" strokeWidth="3.8" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          ClipHarbor
+        </a>
+        <a href="#library"><FolderOpen size={18} aria-hidden="true" />Library</a>
+        <a href="#how"><CircleHelp size={18} aria-hidden="true" />How it works</a>
+      </nav>
+    </header>
+    <main className="shell">
+      <section className="composer" aria-labelledby="new">
+        <h1 id="new">New download</h1>
+          <label htmlFor="url">Paste a video URL to see quality options.</label>
+        <form className="url-form" onSubmit={analyze}>
+          <div className="field">
+            <Link size={20} aria-hidden="true" />
+            <input id="url" type="url" inputMode="url" autoCapitalize="none" autoComplete="off"
+              autoCorrect="off" spellCheck={false} value={url} onChange={(event) => setUrl(event.target.value)}
+              placeholder="https://" aria-label="Video URL" aria-required="true" readOnly={busy}
+              aria-describedby={error && !video ? "error" : undefined} aria-invalid={!!error && !video} />
+            <button type="button" className="paste" onClick={paste} disabled={busy}>
+              <Clipboard size={16} aria-hidden="true" />Paste
+            </button>
+          </div>
+          <button className={video ? "secondary" : "primary"} disabled={busy} aria-busy={loading}>
+            {loading ? <LoaderCircle className="spin" size={18} aria-hidden="true" /> : <Search size={18} aria-hidden="true" />}
+            {loading ? "Checking…" : "Find video"}
+          </button>
+        </form>
+        {slowNotice && <p className="notice" role="status">The server is starting up and checking the link. This can take up to 30 seconds on your first visit.</p>}
+        {error && !video && <p className="error" id="error" role="alert"><AlertCircle size={18} aria-hidden="true" />{error}</p>}
+        <div className="platforms" role="group" aria-label="Supported platforms">
+          {platforms.map(platform => <span key={platform}>
+            <svg width="16" height="16" fill="currentColor" aria-hidden="true">
+              <use href={`${marks}#${platform.toLowerCase()}`} />
+            </svg>
+            {platform === "X" ? <span className="sr-only">X</span> : platform}
+          </span>)}
+          <span>and more</span>
+        </div>
+        <p className="consent"><ShieldCheck size={16} aria-hidden="true" />Only download content you own or have permission to save. Please respect copyright and each platform’s terms.</p>
+      </section>
 
-    {video && <section className="video-card shell appear">
-      <div className="preview">{video.thumbnail ? <img src={video.thumbnail} alt="" /> : <Film size={34} />}<span className="play"><Play size={17} fill="currentColor" /></span><span className="length">{duration(video.duration)}</span></div>
-      <div className="video-body"><div className="source"><span>{video.platform}</span><span>•</span><span>{video.uploader}</span></div><h2>{video.title}</h2><p>Choose a quality. Audio is merged automatically when the source separates it.</p>
-        <div className="qualities">{video.formats.map((format) => <button type="button" className={`quality ${selected === format.id ? "selected" : ""}`} key={format.id} onClick={() => setSelected(format.id)}><span><b>{format.label}</b><small>{format.note}</small></span><em>{format.size}</em>{selected === format.id && <Check size={17} />}</button>)}</div>
-      </div>
-      <div className="save-panel"><span>Selected</span><strong>{quality?.label || "—"}</strong><small>{quality?.extension?.toUpperCase() || "MP4"} • {quality?.size || ""}</small><button className="primary full" onClick={startDownload}><Download size={17} /> Download</button></div>
-    </section>}
+      {video && <section className="result" aria-label="Video details">
+        <div className="preview">
+          {video.thumbnail ? <img src={video.thumbnail} alt="" /> : <Film size={32} aria-hidden="true" />}
+          <span>{duration(video.duration)}</span>
+        </div>
+        <div className="info">
+          <h2>{video.title}</h2>
+          <p>{video.uploader} on {video.platform}</p>
+        </div>
+        <fieldset disabled={starting}>
+          <legend>Choose a quality</legend>
+          <p>Formats shown are for the source video. ClipHarbor merges separate video and audio tracks into MP4.</p>
+          <div className="qualities">
+            {video.formats.map(format => <button type="button" className="quality" key={format.id}
+              aria-pressed={selected === format.id} onClick={() => setSelected(format.id)}>
+              <strong>{format.label} {format.extension.toUpperCase()}</strong>
+              {selected === format.id && <Check size={18} aria-hidden="true" />}
+              <span>{format.note}</span>
+              <span>{format.size}</span>
+            </button>)}
+          </div>
+        </fieldset>
+        <div className="save-panel">
+          <span>Selected <strong>{quality?.label} {quality?.extension.toUpperCase()}</strong> {quality?.size}</span>
+          <button type="button" className="primary" onClick={startDownload} disabled={!quality || starting} aria-busy={starting}>
+            <Download size={18} aria-hidden="true" />{starting ? "Starting…" : "Download"}
+          </button>
+        </div>
+        {error && <p className="error" role="alert"><AlertCircle size={18} aria-hidden="true" />{error}</p>}
+      </section>}
 
-    <section className="jobs shell" id="library">
-      <div className="section-heading"><div><span className="eyebrow"><Clock3 size={14} /> Activity</span><h2>Your downloads</h2></div><button className="text-button" onClick={refresh}>Refresh</button></div>
-      {!jobs.length && !library.length && <div className="empty"><div className="empty-icon"><Download size={24} /></div><h3>Your library is waiting</h3><p>Analyze a link above to start your first permitted download.</p></div>}
-      {(activeJobs.length > 0 || jobs.filter((job) => job.status === "complete").length > 0) && <div className="job-list">{jobs.slice(0, 5).map((job) => <article className="job" key={job.id}><div className={`job-icon ${job.status}`}><Download size={18} /></div><div className="job-info"><strong>{job.status === "complete" ? "Ready to save" : job.status === "failed" ? "Couldn’t download" : "Preparing your download"}</strong><span className={job.status === "failed" ? "job-error" : ""}>{job.status === "complete" ? "Choose Save to download it to this device." : job.status === "failed" ? job.error : `${job.progress}% complete`}</span>{job.status !== "failed" && <div className="progress"><i style={{ width: `${job.progress}%` }} /></div>}</div>{job.downloadUrl ? <a className="file-link" href={job.downloadUrl} download={job.downloadName || true}><Download size={16} /> Save to device</a> : <span className="status">{job.status}</span>}</article>)}</div>}
-      {library.length > 0 && <div className="library-grid">{library.slice(0, 6).map((file) => <a className="library-file" href={file.url} download={file.name} key={file.url}><Film size={17} /><span title={file.name}>{file.name}</span><Download size={15} /></a>)}</div>}
-    </section>
+      <section className="jobs" id="library" aria-labelledby="downloads">
+        <div className="section-heading">
+          <h2 id="downloads">Your downloads</h2>
+          <button type="button" className="refresh" onClick={refresh} disabled={refreshing} aria-busy={refreshing}>
+            <RefreshCw className={refreshing ? "spin" : ""} size={16} aria-hidden="true" />Refresh
+          </button>
+        </div>
+        {libraryError && <p className="error" role="alert"><AlertCircle size={18} aria-hidden="true" />{libraryError}</p>}
+        {library === null && !libraryError && <div className="empty" role="status">
+          <LoaderCircle className="spin" size={24} aria-hidden="true" />
+          <p>Loading downloads…</p>
+        </div>}
+        {library !== null && !recent.length && !files.length && !libraryError && <div className="empty">
+          <svg className="tray" viewBox="0 0 88 72" width="88" height="72" aria-hidden="true" strokeWidth="1.6" strokeLinejoin="round">
+            <path d="M7 43l9-20q1-3 5-3h46q4 0 5 3l9 20v16H7Z" />
+            <rect x="19" y="8" width="44" height="35" rx="5" transform="rotate(-10 41 25)" />
+            <rect x="24" y="13" width="45" height="34" rx="5" transform="rotate(7 46 30)" />
+            <path className="triangle" d="m43 23 10 7-11 5z" />
+            <path d="M7 43h22c5 0 4 9 11 9h8c7 0 6-9 11-9h22v16q0 6-6 6H13q-6 0-6-6Z" />
+          </svg>
+          <h3>No downloads yet</h3>
+          <p>Track progress and save finished videos here.</p>
+        </div>}
+        {recent.map(job => <article className="job" key={job.id}>
+          <ArrowDownToLine size={20} aria-hidden="true" />
+          <div className="job-info">
+            <strong>{job.downloadName || (job.status === "failed" ? "Couldn’t download" : "Preparing your download")}</strong>
+            {job.status === "failed" ? <span className="error">{job.error}</span> :
+              job.status === "complete" ? <span>Ready to save</span> :
+                <progress value={job.progress} max="100" aria-label="Download progress" />}
+          </div>
+          {job.downloadUrl ? <a className="file-link" href={job.downloadUrl} download={job.downloadName || true}>
+            <Download size={16} aria-hidden="true" />Save to device
+          </a> : job.status !== "failed" && <span className="status">{job.status === "queued" ? "Queued" : `${job.progress}%`}</span>}
+        </article>)}
+        {files.map(file => <a className="library-file" href={file.url} download={file.name} key={file.url}>
+          <Film size={20} aria-hidden="true" /><span>{file.name}</span><Download size={18} aria-hidden="true" />
+        </a>)}
+      </section>
 
-    <section className="how shell" id="how"><div><span className="eyebrow"><Info size={14} /> The good kind of simple</span><h2>From link to library<br/>in a few moments.</h2></div><div className="steps"><p><b>01</b> Paste a supported public link</p><p><b>02</b> Choose from its available qualities</p><p><b>03</b> Save a permitted copy locally</p></div></section>
-    <footer className="shell"><span>© 2025 ClipHarbor</span><span>Browser delivery • Temporary server processing</span></footer>
-    {toast && <div className="toast"><Check size={16}/>{toast}</div>}
-  </main>;
+      <section className="how" id="how">
+        <h2>How it works</h2>
+        <ol>
+          <li>Paste a supported public link</li>
+          <li>Choose your video quality</li>
+          <li>Save a permitted copy locally</li>
+        </ol>
+      </section>
+    </main>
+    <footer className="shell">
+      <span>© 2025 ClipHarbor</span>
+      <span><LockKeyhole size={14} aria-hidden="true" />Private by design</span>
+      <span>Browser delivery, temporary server processing</span>
+    </footer>
+    {toast && <div className="toast" role="status">{toast}</div>}
+  </>;
 }
 export default App;
 
