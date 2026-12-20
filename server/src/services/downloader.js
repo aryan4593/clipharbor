@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { createInterface } from "node:readline";
 import { nanoid } from "nanoid";
 
 const jobs = new Map();
 const ytdlp = process.env.YTDLP_BINARY || "yt-dlp";
-const youtubeClients = process.env.YTDLP_YOUTUBE_CLIENTS || "web,mweb,tv";
+const youtubeClients = process.env.YTDLP_YOUTUBE_CLIENTS;
 const potScript = [process.env.YTDLP_POT_SCRIPT, "/opt/pot/server/build/generate_once.js"].find((p) => p && existsSync(p)) || null;
 const cookiesFile = (() => {
   if (process.env.YTDLP_COOKIES_FILE) return process.env.YTDLP_COOKIES_FILE;
@@ -23,21 +24,26 @@ const isYouTubeUrl = (url) => {
   return host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be";
 };
 const baseYtdlpArgs = (url) => {
-  const args = ["--socket-timeout", "15"];
+  const args = ["--socket-timeout", "15", "--encoding", "utf-8"];
   if (process.env.YTDLP_PROXY) args.push("--proxy", process.env.YTDLP_PROXY);
   if (cookiesFile) args.push("--cookies", cookiesFile);
   if (isYouTubeUrl(url)) {
-    args.push("--js-runtimes", "node", "--extractor-args", `youtube:player_client=${youtubeClients}`);
+    args.push("--js-runtimes", "node");
+    if (youtubeClients) args.push("--extractor-args", `youtube:player_client=${youtubeClients}`);
     if (potScript) args.push("--extractor-args", `youtubepot-bgutilscript:script_path=${potScript}`);
   }
   return args;
 };
-const formatYtdlpError = (raw, url) => {
+const platformError = (raw, url) => {
   const text = (raw || "").trim();
-  if (isYouTubeUrl(url) && /Failed to extract any player response|Sign in to confirm you['’]?re not a bot/i.test(text)) {
-    return "YouTube blocked this hosted server's datacenter IP from reading the video. Try another platform, run ClipHarbor locally, or configure YTDLP_PROXY / cookies on the server.";
+  if (platformFrom(url) === "Instagram" && /requested content is not available|rate.limit reached|login required|log in to|sign in to/i.test(text)) {
+    return "Instagram couldn’t share this video. Check that the reel is public, try again later, or update yt-dlp.";
   }
-  return text;
+  if (isYouTubeUrl(url)) {
+    if (/video (?:is )?unavailable|private video/i.test(text)) return "This YouTube video is unavailable. Check the link or try another public video.";
+    if (/sign in to confirm/i.test(text)) return "YouTube requires verification for this video. Try another public video.";
+    if (/failed to extract any player response|page needs to be reloaded/i.test(text)) return "YouTube couldn’t load this video. Update yt-dlp and check any custom YouTube player settings.";
+  }
 };
 export const displayFileName = (name) => name.replace(/^[A-Za-z0-9_-]{10}__/, "");
 const safeUrl = (value) => {
@@ -45,22 +51,33 @@ const safeUrl = (value) => {
     const parsed = new URL(value);
     if (!["http:", "https:"].includes(parsed.protocol)) throw new Error();
     return parsed.href;
-  } catch { throw new Error("That is not a valid web URL."); }
+  } catch { throw Object.assign(new Error("That is not a valid web URL."), { status: 400 }); }
 };
+
+const startupError = error => error.code === "ENOENT" ?
+  new Error("yt-dlp is not installed or is not on PATH. See the README setup steps.") : error;
 
 function runJson(args) {
   return new Promise((resolve, reject) => {
     const child = spawn(ytdlp, args, { windowsHide: true });
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("error", reject);
-    child.on("close", (code) => code === 0 ? resolve(JSON.parse(stdout)) : reject(new Error(stderr.trim() || `yt-dlp exited with ${code}`)));
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    child.on("error", error => reject(startupError(error)));
+    child.on("close", code => {
+      if (code !== 0) return reject(new Error(stderr.trim() || `yt-dlp exited with ${code}`));
+      try { resolve(JSON.parse(stdout)); }
+      catch { reject(new Error("Could not read video metadata. Try checking the link again.")); }
+    });
   });
 }
 
-const readableBytes = (bytes = 0) => bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+function readableBytes(bytes, videoOnly) {
+  if (!bytes) return "Unknown size";
+  const size = bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return videoOnly ? `${size} (video only)` : size;
+}
 const platformFrom = (url) => {
   const host = new URL(url).hostname.replace(/^www\./, "");
   const map = { "youtube.com": "YouTube", "youtu.be": "YouTube", "instagram.com": "Instagram", "x.com": "X", "twitter.com": "X", "facebook.com": "Facebook", "fb.watch": "Facebook", "tiktok.com": "TikTok", "vimeo.com": "Vimeo" };
@@ -73,21 +90,27 @@ export async function inspectVideo(input) {
   try {
     info = await runJson(["--no-playlist", "--dump-single-json", "--no-warnings", ...baseYtdlpArgs(url), url]);
   } catch (error) {
-    throw new Error(formatYtdlpError(error?.message, url) || "Could not inspect that video link.");
+    const message = platformError(error.message, url);
+    if (message) throw Object.assign(new Error(message), { status: 422 });
+    throw error;
   }
-  const formats = (info.formats || [])
+  const formats = (info?.formats || [])
     .filter((f) => f.vcodec !== "none" && f.height)
+    // The first source for a resolution can be a low-frame-rate preview stream.
+    .sort((a, b) => b.height - a.height ||
+      (b.fps || 0) - (a.fps || 0) ||
+      Number(a.acodec === "none") - Number(b.acodec === "none") ||
+      Number(!!b.filesize) - Number(!!a.filesize))
     .map((f) => ({
       id: f.format_id,
       label: `${f.height}p${f.fps && f.fps > 30 ? ` · ${f.fps}fps` : ""}`,
       height: f.height,
       extension: f.ext || "mp4",
-      size: readableBytes(f.filesize || f.filesize_approx),
+      size: readableBytes(f.filesize || f.filesize_approx, f.acodec === "none"),
       hasAudio: f.acodec !== "none",
       note: f.format_note || (f.acodec === "none" ? "Video — audio will be merged" : "Video + audio")
     }))
-    .filter((item, index, all) => all.findIndex((other) => other.label === item.label && other.extension === item.extension) === index)
-    .sort((a, b) => b.height - a.height);
+    .filter((item, index, all) => all.findIndex((other) => other.label === item.label && other.extension === item.extension) === index);
   if (!formats.length) throw new Error("No downloadable video formats were found for this link.");
   return {
     sourceUrl: url,
@@ -103,32 +126,35 @@ export async function inspectVideo(input) {
 
 export async function createDownload({ url: input, formatId, downloadsDir }) {
   const url = safeUrl(input);
+  if (typeof formatId !== "string" || !formatId || /[\s,/+\[\]()\0]/.test(formatId)) {
+    throw Object.assign(new Error("Select an available video quality."), { status: 400 });
+  }
   const id = nanoid(10);
-  const job = { id, url, formatId, status: "queued", progress: 0, createdAt: new Date().toISOString(), fileName: null, downloadName: null, downloadUrl: null, error: null };
+  const staging = await mkdtemp(join(downloadsDir, ".work-"));
+  const job = { id, url, formatId, status: "downloading", progress: 0, createdAt: new Date().toISOString(), fileName: null, downloadName: null, downloadUrl: null, error: null };
   jobs.set(id, job);
   const prefix = `${id}__`;
-  const output = join(downloadsDir, `${prefix}%(title).80B [%(id)s].%(ext)s`);
-  const args = ["--no-playlist", ...baseYtdlpArgs(url), "-f", `${formatId}+bestaudio/best`, "--merge-output-format", "mp4", "--newline", "-o", output, url];
+  const output = join(staging, `${prefix}%(title).80B [%(id)s].%(ext)s`);
+  const args = ["--no-playlist", ...baseYtdlpArgs(url), "-f", `${formatId}+bestaudio/${formatId}`,
+    "--merge-output-format", "mp4", "--newline", "--progress", "--no-simulate",
+    "--print", "after_move:final:%(filepath)s", "-o", output, url];
   const child = spawn(ytdlp, args, { windowsHide: true });
-  job.status = "downloading";
   let stderr = "";
-  child.stdout.on("data", (chunk) => {
-    const text = chunk.toString();
-    const match = text.match(/\[download\]\s+([\d.]+)%/);
+  let name;
+  createInterface({ input: child.stdout }).on("line", line => {
+    if (line.startsWith("final:")) name = basename(line.slice(6));
+    const match = line.match(/^\[download\]\s+(\d+(?:\.\d+)?)%/);
     if (match) job.progress = Math.min(99, Number(match[1]));
   });
-  child.stderr.on("data", (chunk) => { stderr += chunk; });
-  child.on("error", (error) => { job.status = "failed"; job.error = error.message; });
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr = (stderr + chunk).slice(-4096); });
+  child.on("error", error => { job.status = "failed"; job.error = startupError(error).message; });
   child.on("close", async (code) => {
-    if (code !== 0) { job.status = "failed"; job.error = formatYtdlpError(stderr, url) || `Download stopped (${code}).`; return; }
     try {
-      const nowFiles = await readdir(downloadsDir);
-      const name = nowFiles.find((file) => file.startsWith(prefix));
-      if (!name) {
-        job.status = "failed";
-        job.error = "Download finished, but the output file was not found.";
-        return;
-      }
+      if (job.status === "failed") return;
+      if (code !== 0) throw new Error(platformError(stderr, url) || stderr.trim() || `Download stopped (${code}).`);
+      if (!name?.startsWith(prefix)) throw new Error("Download finished, but the output file was not found.");
+      // Publish only the post-processed file, never a temporary audio or video stream.
+      await rename(join(staging, name), join(downloadsDir, name));
       job.status = "complete";
       job.progress = 100;
       job.fileName = name;
@@ -137,6 +163,8 @@ export async function createDownload({ url: input, formatId, downloadsDir }) {
     } catch (error) {
       job.status = "failed";
       job.error = error?.message || "Could not read completed download.";
+    } finally {
+      await rm(staging, { recursive: true, force: true }).catch(console.error);
     }
   });
   return job;

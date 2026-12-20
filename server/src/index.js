@@ -3,7 +3,7 @@ import cors from "cors";
 import express from "express";
 import { rateLimit } from "express-rate-limit";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDownload, displayFileName, inspectVideo, listJobs } from "./services/downloader.js";
@@ -39,15 +39,20 @@ app.set("trust proxy", 1);
 app.use(cors());
 app.use(express.json({ limit: "16kb" }));
 
+const isLibraryName = name => !name.startsWith(".") && !/\.(part|ytdl|part-Frag\d+)$/i.test(name);
+async function libraryEntries() {
+  const entries = await readdir(downloadsDir, { withFileTypes: true });
+  return entries.filter(entry => entry.isFile() && isLibraryName(entry.name));
+}
+
 app.get("/api/health", async (_req, res) => {
-  let fileCount = 0;
-  try { fileCount = (await readdir(downloadsDir)).length; } catch { /* directory is created on boot */ }
+  const fileCount = (await libraryEntries()).length;
   res.json({ ok: true, downloader: process.env.YTDLP_BINARY || "yt-dlp", fileCount });
 });
 
 app.post("/api/analyze", analyzeLimiter, async (req, res, next) => {
   try {
-    const { url } = req.body;
+    const { url } = req.body ?? {};
     if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
       return res.status(400).json({ error: "Enter a valid http(s) video URL." });
     }
@@ -59,7 +64,7 @@ app.post("/api/analyze", analyzeLimiter, async (req, res, next) => {
 
 app.post("/api/downloads", downloadLimiter, async (req, res, next) => {
   try {
-    const { url, formatId } = req.body;
+    const { url, formatId } = req.body ?? {};
     if (typeof url !== "string" || typeof formatId !== "string") {
       return res.status(400).json({ error: "A video URL and quality are required." });
     }
@@ -79,27 +84,33 @@ app.get("/api/downloads/:id/file", (req, res, next) => {
 });
 app.get("/api/library", async (_req, res, next) => {
   try {
-    const names = await readdir(downloadsDir);
-    const files = await Promise.all(names.map(async (name) => {
+    const entries = await libraryEntries();
+    const files = await Promise.all(entries.map(async ({ name }) => {
       const path = join(downloadsDir, name);
-      const info = await stat(path);
-      return info.isFile() ? { name: displayFileName(name), size: info.size, modifiedAt: info.mtime.toISOString(), url: `/api/library/${encodeURIComponent(name)}` } : null;
+      const info = await lstat(path).catch(error => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      return info?.isFile() ? { name: displayFileName(name), size: info.size, modifiedAt: info.mtime.toISOString(), url: `/api/library/${encodeURIComponent(name)}` } : null;
     }));
     res.json({ files: files.filter(Boolean).sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)) });
   } catch (error) { next(error); }
 });
-app.get("/api/library/:name", (req, res, next) => {
+app.get("/api/library/:name", async (req, res, next) => {
   const name = req.params.name;
   if (!name || basename(name) !== name) return res.status(400).json({ error: "Invalid file name." });
   const path = join(downloadsDir, name);
-  if (!existsSync(path)) return res.status(404).json({ error: "That file is no longer on the server." });
+  if (!isLibraryName(name) || !existsSync(path) || !(await lstat(path)).isFile()) {
+    return res.status(404).json({ error: "That file is no longer on the server." });
+  }
   res.download(path, displayFileName(name), (error) => error && !res.headersSent && next(error));
 });
 
 app.use((error, _req, res, _next) => {
   const message = error?.message || "Something went wrong.";
-  console.error(error);
-  res.status(500).json({ error: message.includes("ENOENT") ? "yt-dlp is not installed or is not on PATH. See the README setup steps." : message });
+  if (error.type === "entity.parse.failed") return res.status(400).json({ error: "Invalid JSON request." });
+  const status = error.status || 500;
+  if (status >= 500) console.error(error);
+  res.status(status).json({ error: message });
 });
 
 if (existsSync(clientDist)) {

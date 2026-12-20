@@ -47,7 +47,13 @@ npm run dev
 
 Open [http://localhost:5173](http://localhost:5173). The Vite app proxies API requests to the Express service at port 8787.
 
-To point to a differently named downloader binary, copy `server/.env.example` to `server/.env` and set `YTDLP_BINARY`; then load those settings with your preferred environment manager, or set it in your shell before starting.
+To use a specific downloader, copy `server/.env.example` to `server/.env`, set `YTDLP_BINARY` to the executable path and restart the server.
+
+### YouTube and Instagram
+
+Use a recent build of yt-dlp with its default dependencies. The public video and reel checks passed with version `2026.12.12`. If a public Instagram reel unexpectedly asks for a login, check the configured binary's version before changing account settings. Some posts require sign-in or are unavailable in your region.
+
+ClipHarbor lets yt-dlp choose YouTube player clients. Leave `YTDLP_YOUTUBE_CLIENTS` unset unless you need an explicit override. Keep FFmpeg on your PATH to merge separate streams. Sizes marked “video only” exclude the audio track.
 
 ## Production without Docker
 
