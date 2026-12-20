@@ -5,8 +5,9 @@ import { rateLimit } from "express-rate-limit";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { createDownload, displayFileName, inspectVideo, listJobs } from "./services/downloader.js";
+import { createDownload, displayFileName, getStreamTarget, inspectVideo, listJobs } from "./services/downloader.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
@@ -71,6 +72,45 @@ app.post("/api/downloads", downloadLimiter, async (req, res, next) => {
     res.status(202).json(await createDownload({ url, formatId, downloadsDir }));
   } catch (error) {
     next(error);
+  }
+});
+
+app.get("/api/stream/:token", async (req, res, next) => {
+  const target = getStreamTarget(req.params.token);
+  if (!target) return res.status(404).json({ error: "That stream link expired. Check the video link again." });
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  res.on("close", abort);
+  try {
+    const headers = {};
+    for (const [key, value] of Object.entries(target.headers || {})) {
+      const lower = key.toLowerCase();
+      if (["user-agent", "referer", "origin", "cookie", "accept-language"].includes(lower) && typeof value === "string") {
+        headers[key] = value;
+      }
+    }
+    if (req.headers.range) headers.Range = req.headers.range;
+    const upstream = await fetch(target.url, { headers, signal: controller.signal, redirect: "follow" });
+    if (!upstream.ok && upstream.status !== 206) {
+      return res.status(upstream.status === 416 ? 416 : 502).json({ error: "The source video refused streaming." });
+    }
+    res.status(upstream.status);
+    res.setHeader("Content-Type", upstream.headers.get("content-type") || "video/mp4");
+    res.setHeader("Accept-Ranges", upstream.headers.get("accept-ranges") || "bytes");
+    res.setHeader("Cache-Control", "no-store");
+    const contentLength = upstream.headers.get("content-length");
+    if (contentLength) res.setHeader("Content-Length", contentLength);
+    const contentRange = upstream.headers.get("content-range");
+    if (contentRange) res.setHeader("Content-Range", contentRange);
+    if (!upstream.body) return res.end();
+    const stream = Readable.fromWeb(upstream.body);
+    stream.on("error", () => { if (!res.destroyed) res.destroy(); });
+    stream.pipe(res);
+  } catch (error) {
+    if (controller.signal.aborted || error?.name === "AbortError") return;
+    next(error);
+  } finally {
+    res.off("close", abort);
   }
 });
 

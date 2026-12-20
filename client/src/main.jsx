@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   AlertCircle, ArrowDownToLine, Check, CircleHelp, Clipboard, Download,
-  Film, FolderOpen, Link, LoaderCircle, LockKeyhole, RefreshCw, Search, ShieldCheck,
+  Film, FolderOpen, Link, LoaderCircle, LockKeyhole, Play, RefreshCw, Search, ShieldCheck, X,
 } from "lucide-react";
 import marks from "./assets/platforms.svg";
 import "./styles.css";
@@ -45,6 +45,8 @@ function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [libraryError, setLibraryError] = useState("");
   const [slowNotice, setSlowNotice] = useState(false);
+  const [streamingFormat, setStreamingFormat] = useState(null);
+  const [streamError, setStreamError] = useState("");
 
   const activeJobs = useMemo(() => jobs.filter((job) => ["queued", "downloading"].includes(job.status)), [jobs]);
   async function refresh(event) {
@@ -76,6 +78,8 @@ function App() {
     setUrlValue(value);
     setVideo(null);
     setError("");
+    setStreamingFormat(null);
+    setStreamError("");
   }
 
   async function analyze(event) {
@@ -84,7 +88,7 @@ function App() {
       event.currentTarget.querySelector("input").focus();
       return setError("Paste a public video URL first.");
     }
-    setError(""); setLoading(true); setVideo(null);
+    setError(""); setLoading(true); setVideo(null); setStreamingFormat(null); setStreamError("");
     try {
       const result = await api("/api/analyze", { method: "POST", body: JSON.stringify({ url }) });
       setVideo(result); setSelected(result.formats[0]?.id || null);
@@ -108,6 +112,12 @@ function App() {
     finally { setStarting(false); }
   }
   const quality = video?.formats.find((format) => format.id === selected);
+  const streamTarget = quality?.streamUrl ? quality : video?.formats.find((format) => format.streamUrl) || null;
+  function toggleStream() {
+    if (!streamTarget) return;
+    setStreamError("");
+    setStreamingFormat((current) => current?.id === streamTarget.id ? null : streamTarget);
+  }
 
   const busy = loading || starting;
   const recent = jobs.filter((job, index) => index < 5 || activeJobs.includes(job));
@@ -189,10 +199,26 @@ function App() {
         </fieldset>
         <div className="save-panel">
           <span>Selected <strong>{quality?.label} {quality?.extension.toUpperCase()}</strong> {quality?.size}</span>
-          <button type="button" className="primary" onClick={startDownload} disabled={!quality || starting} aria-busy={starting}>
-            <Download size={18} aria-hidden="true" />{starting ? "Starting…" : "Download"}
-          </button>
+          <div className="save-actions">
+            {streamTarget && <button type="button" className="secondary" onClick={toggleStream}>
+              {streamingFormat ? <X size={18} aria-hidden="true" /> : <Play size={18} aria-hidden="true" />}
+              {streamingFormat ? "Hide player" : "Stream"}
+            </button>}
+            <button type="button" className="primary" onClick={startDownload} disabled={!quality || starting} aria-busy={starting}>
+              <Download size={18} aria-hidden="true" />{starting ? "Starting…" : "Download"}
+            </button>
+          </div>
         </div>
+        {streamingFormat && <div className="stream-player">
+          <video key={streamingFormat.streamUrl} src={streamingFormat.streamUrl} controls playsInline preload="metadata"
+            poster={video.thumbnail || undefined}
+            onError={() => setStreamError("Couldn’t play this stream in your browser. Try downloading the file instead.")} />
+          <p className="stream-note">
+            Streaming {streamingFormat.label} {streamingFormat.extension.toUpperCase()} directly without saving to the server.
+            {quality?.id !== streamingFormat.id && ` (${quality?.label} is video-only — use Download to merge audio.)`}
+          </p>
+          {streamError && <p className="error" role="alert"><AlertCircle size={18} aria-hidden="true" />{streamError}</p>}
+        </div>}
         {error && <p className="error" role="alert"><AlertCircle size={18} aria-hidden="true" />{error}</p>}
       </section>}
 

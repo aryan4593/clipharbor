@@ -7,6 +7,8 @@ import { createInterface } from "node:readline";
 import { nanoid } from "nanoid";
 
 const jobs = new Map();
+const streams = new Map();
+const STREAM_TTL_MS = 20 * 60 * 1000;
 const ytdlp = process.env.YTDLP_BINARY || "yt-dlp";
 const youtubeClients = process.env.YTDLP_YOUTUBE_CLIENTS;
 const potScript = [process.env.YTDLP_POT_SCRIPT, "/opt/pot/server/build/generate_once.js"].find((p) => p && existsSync(p)) || null;
@@ -84,6 +86,29 @@ const platformFrom = (url) => {
   return Object.entries(map).find(([domain]) => host === domain || host.endsWith(`.${domain}`))?.[1] || host;
 };
 
+const pruneStreams = () => {
+  const now = Date.now();
+  for (const [token, entry] of streams) {
+    if (entry.expiresAt <= now) streams.delete(token);
+  }
+};
+const registerStream = (format) => {
+  if (format.acodec === "none" || typeof format.url !== "string" || !/^https?:\/\//i.test(format.url)) return null;
+  pruneStreams();
+  const token = nanoid(14);
+  streams.set(token, {
+    url: format.url,
+    headers: format.http_headers || {},
+    ext: format.ext || "mp4",
+    expiresAt: Date.now() + STREAM_TTL_MS
+  });
+  return `/api/stream/${token}`;
+};
+export function getStreamTarget(token) {
+  pruneStreams();
+  return streams.get(token) || null;
+}
+
 export async function inspectVideo(input) {
   const url = safeUrl(input);
   let info;
@@ -108,9 +133,12 @@ export async function inspectVideo(input) {
       extension: f.ext || "mp4",
       size: readableBytes(f.filesize || f.filesize_approx, f.acodec === "none"),
       hasAudio: f.acodec !== "none",
+      streamUrl: null,
+      _raw: f,
       note: f.format_note || (f.acodec === "none" ? "Video — audio will be merged" : "Video + audio")
     }))
-    .filter((item, index, all) => all.findIndex((other) => other.label === item.label && other.extension === item.extension) === index);
+    .filter((item, index, all) => all.findIndex((other) => other.label === item.label && other.extension === item.extension) === index)
+    .map(({ _raw, ...item }) => ({ ...item, streamUrl: registerStream(_raw) }));
   if (!formats.length) throw new Error("No downloadable video formats were found for this link.");
   return {
     sourceUrl: url,

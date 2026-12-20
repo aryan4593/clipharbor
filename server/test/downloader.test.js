@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
-import { createDownload, inspectVideo } from "../src/services/downloader.js";
+import { createDownload, getStreamTarget, inspectVideo } from "../src/services/downloader.js";
 
 const url = "https://example.org/video";
 
@@ -113,4 +113,21 @@ test("a missing downloader reports the startup error even after close", async t 
   child.emit("close", -2);
   assert.equal(job.status, "failed");
   assert.match(job.error, /not installed/i);
+});
+
+test("combined formats expose a tokenized stream target while video-only formats do not", async t => {
+  const child = mockDownloader(t);
+  const result = inspectVideo(url);
+  child.stdout.end(JSON.stringify({ formats: [
+    { format_id: "137", height: 1080, ext: "mp4", acodec: "none", url: "https://cdn.example.org/video-only.mp4" },
+    { format_id: "18", height: 360, ext: "mp4", acodec: "mp4a", url: "https://cdn.example.org/combined.mp4", http_headers: { "User-Agent": "ClipHarborTest" } }
+  ] }));
+  child.emit("close", 0);
+  const { formats } = await result;
+  assert.equal(formats[0].streamUrl, null);
+  assert.match(formats[1].streamUrl, /^\/api\/stream\/[A-Za-z0-9_-]{14}$/);
+  const token = formats[1].streamUrl.split("/").pop();
+  const target = getStreamTarget(token);
+  assert.equal(target.url, "https://cdn.example.org/combined.mp4");
+  assert.equal(target.headers["User-Agent"], "ClipHarborTest");
 });
