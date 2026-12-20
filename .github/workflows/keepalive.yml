@@ -1,0 +1,15 @@
+name: Keepalive
+
+on:
+  schedule:
+    # Pings every 10 minutes from 01:00-20:59 UTC (06:30 AM - 02:29 AM IST),
+    # leaving Render asleep from 02:30 AM - 06:30 AM IST.
+    - cron: "*/10 1-20 * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping ClipHarbor health endpoint
+        run: curl -fsS --max-time 60 https://clipharbor-1o1v.onrender.com/api/health
