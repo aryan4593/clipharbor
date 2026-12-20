@@ -163,22 +163,47 @@ export async function resolveTeraBox(rawUrl) {
     throw Object.assign(new Error("Could not find a share key in that TeraBox link."), { status: 400 });
   }
   const shortKey = rawKey.startsWith("1") && rawKey.length > 10 ? rawKey.slice(1) : rawKey;
-  const jsToken = (() => {
-    const direct = pageHtml.match(/fn\(%22([A-F0-9]+)%22\)/i)?.[1]
-      || pageHtml.match(/fn\("([A-F0-9]+)"\)/i)?.[1]
-      || pageHtml.match(/["']jsToken["']\s*[:=]\s*["']([A-F0-9]+)["']/i)?.[1];
+  const extractJsToken = (html) => {
+    if (!html) return null;
+    const direct = html.match(/fn%28%22([A-F0-9]+)%22%29/i)?.[1]
+      || html.match(/fn\(%22([A-F0-9]+)%22\)/i)?.[1]
+      || html.match(/fn\(["']([A-F0-9]+)["']\)/i)?.[1]
+      || html.match(/["']?jsToken["']?\s*[:=]\s*["']([A-Za-z0-9_-]{20,})["']/i)?.[1];
     if (direct) return direct;
-    const encoded = pageHtml.match(/decodeURIComponent\((['"])([^'"]+)\1\)/);
-    if (encoded) {
+    for (const m of html.matchAll(/decodeURIComponent\((['"])([^'"]+)\1\)/g)) {
       try {
-        const decoded = decodeURIComponent(encoded[2]);
-        return decoded.match(/fn\("([A-F0-9]+)"\)/i)?.[1] || null;
+        const decoded = decodeURIComponent(m[2]);
+        const found = decoded.match(/fn\(["']([A-F0-9]+)["']\)/i)?.[1]
+          || decoded.match(/["']?jsToken["']?\s*[:=]\s*["']([A-Za-z0-9_-]{20,})["']/i)?.[1];
+        if (found) return found;
       } catch {
-        return null;
+        // skip malformed URI segment
       }
     }
     return null;
-  })();
+  };
+  let jsToken = extractJsToken(pageHtml);
+  if (!jsToken) {
+    try {
+      const sharePageRes = await fetch(`https://${host}/sharing/link?surl=${shortKey}`, {
+        method: "GET",
+        redirect: "follow",
+        headers: {
+          "User-Agent": DEFAULT_UA,
+          "Accept-Language": "en-US,en;q=0.9",
+          ...(cookieJar.size ? { Cookie: serializeCookies() } : {})
+        }
+      });
+      captureSetCookies(sharePageRes);
+      if (sharePageRes.ok) {
+        const shareHtml = await sharePageRes.text();
+        if (shareHtml.length > pageHtml.length) pageHtml = shareHtml;
+        jsToken = extractJsToken(shareHtml);
+      }
+    } catch {
+      // keep jsToken as null
+    }
+  }
 
   const headers = {
     Accept: "application/json, text/plain, */*",
@@ -329,6 +354,7 @@ export async function resolveTeraBox(rawUrl) {
     const details = [
       `cookie=${cookieJar.has("ndus") ? "yes" : "no"}`,
       `jsToken=${jsToken ? "yes" : "no"}`,
+      ...(jsToken ? [] : [`htmlLen=${pageHtml.length}`]),
       `sign=${shareMeta.sign ? "yes" : "no"}`,
       ...(downloadErrno !== null ? [`dlErrno=${downloadErrno}`] : [])
     ].join(", ");
