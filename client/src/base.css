@@ -1,0 +1,74 @@
+@font-face {
+  font-family: "Epilogue";
+  src: url("./assets/epilogue.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { overflow-x: clip; }
+html {
+  scrollbar-color: var(--color-edge) var(--color-paper);
+  scroll-padding-top: var(--space-lg);
+  scroll-behavior: smooth;
+}
+body {
+  margin: 0;
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+  font-size: var(--text-md);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  caret-color: var(--color-accent);
+}
+::selection { background: var(--color-accent-soft); color: var(--color-accent-soft-ink); }
+:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 3px; }
+h1, h2, h3 {
+  margin: 0;
+  font-weight: var(--display-weight);
+  font-synthesis: none;
+  letter-spacing: var(--tracking-display);
+  line-height: 1.2;
+  overflow-wrap: break-word;
+  min-width: 0;
+  text-wrap: balance;
+}
+h1 { font-size: var(--text-display); }
+h2 { font-size: var(--text-section); }
+h3 { font-size: var(--text-title); letter-spacing: -0.025em; }
+p { margin: 0; text-wrap: pretty; }
+svg { display: block; flex: none; }
+button, input { font: inherit; }
+button, a {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: 44px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-ink-2);
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: color var(--dur-micro), background-color var(--dur-micro), transform var(--dur-micro);
+}
+button {
+  padding: 0 var(--space-sm);
+  border: none;
+  border-radius: var(--radius-input);
+  background: transparent;
+}
+button:hover { background: var(--color-well); }
+a:hover { color: var(--color-accent); }
+button:active, a:active { transform: translateY(1px); }
+button:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+button[aria-busy="true"] { cursor: progress; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  button:active, a:active { transform: none; }
+}
