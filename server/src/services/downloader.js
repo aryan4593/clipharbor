@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { nanoid } from "nanoid";
+import { downloadDirectUrl, isDiskwalaUrl, isTeraBoxUrl, resolveDiskwala, resolveTeraBox, safeFileName } from "./resolvers.js";
 
 const jobs = new Map();
 const streams = new Map();
@@ -81,6 +82,8 @@ function readableBytes(bytes, videoOnly) {
   return videoOnly ? `${size} (video only)` : size;
 }
 const platformFrom = (url) => {
+  if (isTeraBoxUrl(url)) return "TeraBox";
+  if (isDiskwalaUrl(url)) return "Diskwala";
   const host = new URL(url).hostname.replace(/^www\./, "");
   const map = { "youtube.com": "YouTube", "youtu.be": "YouTube", "instagram.com": "Instagram", "x.com": "X", "twitter.com": "X", "facebook.com": "Facebook", "fb.watch": "Facebook", "tiktok.com": "TikTok", "vimeo.com": "Vimeo" };
   return Object.entries(map).find(([domain]) => host === domain || host.endsWith(`.${domain}`))?.[1] || host;
@@ -92,17 +95,27 @@ const pruneStreams = () => {
     if (entry.expiresAt <= now) streams.delete(token);
   }
 };
-const registerStream = (format) => {
-  if (format.acodec === "none" || typeof format.url !== "string" || !/^https?:\/\//i.test(format.url)) return null;
+const registerDirectStream = ({ url, headers = {}, ext = "mp4", title = "video.mp4" }) => {
+  if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return null;
   pruneStreams();
   const token = nanoid(14);
   streams.set(token, {
-    url: format.url,
-    headers: format.http_headers || {},
-    ext: format.ext || "mp4",
+    url,
+    headers,
+    ext,
+    title,
     expiresAt: Date.now() + STREAM_TTL_MS
   });
-  return `/api/stream/${token}`;
+  return token;
+};
+const registerStream = (format) => {
+  if (format.acodec === "none") return null;
+  const token = registerDirectStream({
+    url: format.url,
+    headers: format.http_headers || {},
+    ext: format.ext || "mp4"
+  });
+  return token ? `/api/stream/${token}` : null;
 };
 export function getStreamTarget(token) {
   pruneStreams();
@@ -111,6 +124,38 @@ export function getStreamTarget(token) {
 
 export async function inspectVideo(input) {
   const url = safeUrl(input);
+  if (isTeraBoxUrl(url) || isDiskwalaUrl(url)) {
+    const resolved = isTeraBoxUrl(url) ? await resolveTeraBox(url) : await resolveDiskwala(url);
+    const primary = resolved[0];
+    const formats = resolved.map((item, idx) => {
+      const token = registerDirectStream({
+        url: item.downloadUrl,
+        headers: item.headers,
+        ext: item.ext,
+        title: item.title
+      });
+      return {
+        id: `direct:${token}`,
+        label: resolved.length > 1 ? `Video ${idx + 1}` : "Original",
+        height: 0,
+        extension: item.ext || "mp4",
+        size: readableBytes(item.sizeBytes, false),
+        hasAudio: true,
+        streamUrl: token ? `/api/stream/${token}` : null,
+        note: resolved.length > 1 ? item.title : "Direct video + audio"
+      };
+    });
+    return {
+      sourceUrl: url,
+      platform: primary.platform,
+      title: primary.title,
+      thumbnail: primary.thumbnail,
+      duration: null,
+      uploader: primary.platform,
+      formats,
+      legalNotice: "Only download videos you own or have permission to save. Respect platform terms and copyright."
+    };
+  }
   let info;
   try {
     info = await runJson(["--no-playlist", "--dump-single-json", "--no-warnings", ...baseYtdlpArgs(url), url]);
@@ -154,6 +199,40 @@ export async function inspectVideo(input) {
 
 export async function createDownload({ url: input, formatId, downloadsDir }) {
   const url = safeUrl(input);
+  if (typeof formatId === "string" && formatId.startsWith("direct:")) {
+    const token = formatId.slice("direct:".length);
+    const target = getStreamTarget(token);
+    if (!target) {
+      throw Object.assign(new Error("That direct link expired. Check the video link again."), { status: 404 });
+    }
+    const id = nanoid(10);
+    const staging = await mkdtemp(join(downloadsDir, ".work-"));
+    const cleanName = safeFileName(target.title || `video.${target.ext || "mp4"}`);
+    const fileName = `${id}__${cleanName}`;
+    const job = { id, url, formatId, status: "downloading", progress: 0, createdAt: new Date().toISOString(), fileName: null, downloadName: cleanName, downloadUrl: null, error: null };
+    jobs.set(id, job);
+    (async () => {
+      try {
+        await downloadDirectUrl({
+          target,
+          outputPath: join(staging, fileName),
+          onProgress: (pct) => { job.progress = pct; }
+        });
+        await rename(join(staging, fileName), join(downloadsDir, fileName));
+        job.status = "complete";
+        job.progress = 100;
+        job.fileName = fileName;
+        job.downloadName = cleanName;
+        job.downloadUrl = `/api/downloads/${id}/file`;
+      } catch (error) {
+        job.status = "failed";
+        job.error = error?.message || "Direct download failed.";
+      } finally {
+        await rm(staging, { recursive: true, force: true }).catch(() => {});
+      }
+    })();
+    return job;
+  }
   if (typeof formatId !== "string" || !formatId || /[\s,/+\[\]()\0]/.test(formatId)) {
     throw Object.assign(new Error("Select an available video quality."), { status: 400 });
   }

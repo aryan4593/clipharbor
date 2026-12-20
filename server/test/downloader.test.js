@@ -9,6 +9,7 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { createDownload, getStreamTarget, inspectVideo } from "../src/services/downloader.js";
+import { extractTeraBoxShortKey, isDiskwalaUrl, isTeraBoxUrl } from "../src/services/resolvers.js";
 
 const url = "https://example.org/video";
 
@@ -130,4 +131,14 @@ test("combined formats expose a tokenized stream target while video-only formats
   const target = getStreamTarget(token);
   assert.equal(target.url, "https://cdn.example.org/combined.mp4");
   assert.equal(target.headers["User-Agent"], "ClipHarborTest");
+});
+
+test("cloud share URL detection and key extraction work for supported mirrors", () => {
+  assert.equal(isTeraBoxUrl("https://www.terabox.com/s/1AbCdEfGhIjK"), true);
+  assert.equal(isTeraBoxUrl("https://1024tera.com/sharing/link?surl=XyZ123"), true);
+  assert.equal(isTeraBoxUrl("https://teraboxapp.com/s/1TestKey"), true);
+  assert.equal(isTeraBoxUrl("https://example.org/video"), false);
+  assert.equal(isDiskwalaUrl("https://www.diskwala.com/app/abc123"), true);
+  assert.equal(extractTeraBoxShortKey("https://teraboxapp.com/s/1RCBLl4RBXh446ZKoHgHZJt_Q"), "1RCBLl4RBXh446ZKoHgHZJt_Q");
+  assert.equal(extractTeraBoxShortKey("https://1024tera.com/sharing/link?surl=XyZ123_abc"), "XyZ123_abc");
 });

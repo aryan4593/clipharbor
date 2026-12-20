@@ -170,6 +170,7 @@ function App() {
             </svg>
             {platform === "X" ? <span className="sr-only">X</span> : platform}
           </span>)}
+          <span>TeraBox</span>
           <span>and more</span>
         </div>
         <p className="consent"><ShieldCheck size={16} aria-hidden="true" />Only download content you own or have permission to save. Please respect copyright and each platform’s terms.</p>
