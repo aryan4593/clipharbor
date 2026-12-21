@@ -60,6 +60,19 @@ test("Instagram access errors explain what to do without leaking CLI instruction
   });
 });
 
+test("Instagram restricted-region errors return a clean message without CLI instructions", async t => {
+  const child = mockDownloader(t);
+  const result = inspectVideo("https://www.instagram.com/reel/DeCO0yOkeY0/");
+  child.stderr.end("ERROR: [Instagram] DeCO0yOkeY0: Restricted Video: This video is not available in your country.. Use --cookies-from-browser or --cookies for the authentication.");
+  child.emit("close", 1);
+  await assert.rejects(result, error => {
+    assert.equal(error.status, 422);
+    assert.match(error.message, /Instagram restricted this video/i);
+    assert.doesNotMatch(error.message, /--cookies/);
+    return true;
+  });
+});
+
 test("same-resolution choices keep full frame rate and prefer embedded audio", async t => {
   const child = mockDownloader(t);
   const result = inspectVideo("https://youtu.be/YE7VzlLtp-4");

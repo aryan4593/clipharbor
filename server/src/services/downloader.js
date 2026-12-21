@@ -39,8 +39,13 @@ const baseYtdlpArgs = (url) => {
 };
 const platformError = (raw, url) => {
   const text = (raw || "").trim();
-  if (platformFrom(url) === "Instagram" && /requested content is not available|rate.limit reached|login required|log in to|sign in to/i.test(text)) {
-    return "Instagram couldn’t share this video. Check that the reel is public, try again later, or update yt-dlp.";
+  if (platformFrom(url) === "Instagram") {
+    if (/not available in your country|restricted video/i.test(text)) {
+      return "Instagram restricted this video for the server’s region or anonymous access. Try another public video, or run ClipHarbor locally in a region where it’s available.";
+    }
+    if (/requested content is not available|rate.limit reached|login required|log in to|sign in to/i.test(text)) {
+      return "Instagram couldn’t share this video. Check that the reel is public, try again later, or update yt-dlp.";
+    }
   }
   if (isYouTubeUrl(url)) {
     if (/video (?:is )?unavailable|private video/i.test(text)) return "This YouTube video is unavailable. Check the link or try another public video.";
