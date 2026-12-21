@@ -43,6 +43,9 @@ const platformError = (raw, url) => {
     if (/not available in your country|restricted video/i.test(text)) {
       return "Instagram restricted this video for the server’s region or anonymous access. Try another public video, or run ClipHarbor locally in a region where it’s available.";
     }
+    if (/http error 400|bad request|video info extraction failed/i.test(text)) {
+      return "Instagram rejected this request (HTTP 400). Try removing extra query parameters from the link, refreshing your cookies, or running ClipHarbor locally.";
+    }
     if (/requested content is not available|rate.limit reached|login required|log in to|sign in to/i.test(text)) {
       return "Instagram couldn’t share this video. Check that the reel is public, try again later, or update yt-dlp.";
     }
@@ -58,6 +61,11 @@ const safeUrl = (value) => {
   try {
     const parsed = new URL(value);
     if (!["http:", "https:"].includes(parsed.protocol)) throw new Error();
+    const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
+    if ((host === "instagram.com" || host.endsWith(".instagram.com")) && /^\/(reel|reels|p|tv)\//i.test(parsed.pathname)) {
+      parsed.search = "";
+      parsed.hash = "";
+    }
     return parsed.href;
   } catch { throw Object.assign(new Error("That is not a valid web URL."), { status: 400 }); }
 };

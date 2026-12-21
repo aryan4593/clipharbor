@@ -73,6 +73,20 @@ test("Instagram restricted-region errors return a clean message without CLI inst
   });
 });
 
+test("Instagram URLs strip tracking query params and HTTP 400 returns a clean error", async t => {
+  const child = mockDownloader(t);
+  const result = inspectVideo("https://www.instagram.com/reel/Dd7C3U5smsS/?igsh=abc123&utm_source=ig_web");
+  child.stderr.end("ERROR: [Instagram] Dd7C3U5smsS: Video info extraction failed: HTTP Error 400: Bad Request");
+  child.emit("close", 1);
+  const args = childProcess.spawn.mock.calls[0].arguments[1];
+  assert.equal(args[args.length - 1], "https://www.instagram.com/reel/Dd7C3U5smsS/");
+  await assert.rejects(result, error => {
+    assert.equal(error.status, 422);
+    assert.match(error.message, /HTTP 400/i);
+    return true;
+  });
+});
+
 test("same-resolution choices keep full frame rate and prefer embedded audio", async t => {
   const child = mockDownloader(t);
   const result = inspectVideo("https://youtu.be/YE7VzlLtp-4");
