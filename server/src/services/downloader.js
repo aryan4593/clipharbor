@@ -26,10 +26,10 @@ const isYouTubeUrl = (url) => {
   const host = new URL(url).hostname.replace(/^www\./, "");
   return host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be";
 };
-const baseYtdlpArgs = (url) => {
+const baseYtdlpArgs = (url, { useCookies = true } = {}) => {
   const args = ["--socket-timeout", "15", "--encoding", "utf-8"];
   if (process.env.YTDLP_PROXY) args.push("--proxy", process.env.YTDLP_PROXY);
-  if (cookiesFile) args.push("--cookies", cookiesFile);
+  if (useCookies && cookiesFile) args.push("--cookies", cookiesFile);
   if (isYouTubeUrl(url)) {
     args.push("--js-runtimes", "node");
     if (youtubeClients) args.push("--extractor-args", `youtube:player_client=${youtubeClients}`);
@@ -173,9 +173,21 @@ export async function inspectVideo(input) {
   try {
     info = await runJson(["--no-playlist", "--dump-single-json", "--no-warnings", ...baseYtdlpArgs(url), url]);
   } catch (error) {
-    const message = platformError(error.message, url);
-    if (message) throw Object.assign(new Error(message), { status: 422 });
-    throw error;
+    const canRetryWithoutCookies = cookiesFile && platformFrom(url) === "Instagram" &&
+      /http error 400|bad request|video info extraction failed/i.test(error.message || "");
+    if (canRetryWithoutCookies) {
+      try {
+        info = await runJson(["--no-playlist", "--dump-single-json", "--no-warnings", ...baseYtdlpArgs(url, { useCookies: false }), url]);
+      } catch (retryError) {
+        const message = platformError(retryError.message, url);
+        if (message) throw Object.assign(new Error(message), { status: 422 });
+        throw retryError;
+      }
+    } else {
+      const message = platformError(error.message, url);
+      if (message) throw Object.assign(new Error(message), { status: 422 });
+      throw error;
+    }
   }
   const formats = (info?.formats || [])
     .filter((f) => f.vcodec !== "none" && f.height)
