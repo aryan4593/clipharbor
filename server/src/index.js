@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { createDownload, displayFileName, getStreamTarget, inspectVideo, listJobs } from "./services/downloader.js";
 
@@ -37,7 +38,18 @@ const downloadLimiter = rateLimit({
 
 await mkdir(downloadsDir, { recursive: true });
 app.set("trust proxy", 1);
-app.use(cors());
+const localCli = Boolean(process.env.TERABOX_CLI);
+if (localCli) {
+  app.use((req, res, next) => {
+    if (!["localhost", "127.0.0.1", "[::1]"].includes(req.hostname) ||
+        (req.headers.origin && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(req.headers.origin))) {
+      return res.status(403).json({ error: "This ClipHarbor instance is local only." });
+    }
+    next();
+  });
+} else {
+  app.use(cors());
+}
 app.use(express.json({ limit: "16kb" }));
 
 const isLibraryName = name => !name.startsWith(".") && !/\.(part|ytdl|part-Frag\d+)$/i.test(name);
@@ -103,9 +115,7 @@ app.get("/api/stream/:token", async (req, res, next) => {
     const contentRange = upstream.headers.get("content-range");
     if (contentRange) res.setHeader("Content-Range", contentRange);
     if (!upstream.body) return res.end();
-    const stream = Readable.fromWeb(upstream.body);
-    stream.on("error", () => { if (!res.destroyed) res.destroy(); });
-    stream.pipe(res);
+    await pipeline(Readable.fromWeb(upstream.body), res);
   } catch (error) {
     if (controller.signal.aborted || error?.name === "AbortError") return;
     next(error);
@@ -147,6 +157,7 @@ app.get("/api/library/:name", async (req, res, next) => {
 
 app.use((error, _req, res, _next) => {
   const message = error?.message || "Something went wrong.";
+  if (error.code === "TERABOX_NO_LINK") return res.status(422).json({ error: message, code: error.code });
   if (error.type === "entity.parse.failed") return res.status(400).json({ error: "Invalid JSON request." });
   const status = error.status || 500;
   if (status >= 500) console.error(error);
@@ -159,4 +170,4 @@ if (existsSync(clientDist)) {
 }
 
 const port = Number(process.env.PORT || 8787);
-app.listen(port, () => console.log(`ClipHarbor API listening at http://localhost:${port}`));
+app.listen(port, localCli ? "localhost" : undefined, () => console.log(`ClipHarbor API listening at http://localhost:${port}`));

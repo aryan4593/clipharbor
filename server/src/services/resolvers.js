@@ -1,6 +1,7 @@
 import { createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
+import { usesTeraBoxCli } from "./terabox-cli.js";
 
 const TERABOX_DOMAINS = [
   "terabox.com",
@@ -53,7 +54,7 @@ const safeFileName = (name = "video.mp4") =>
 const isVideoEntry = (file) => {
   if (!file || file.isdir === 1 || file.isdir === "1") return false;
   const name = (file.server_filename || "").toLowerCase();
-  return /\.(mp4|mkv|webm|mov|avi|m4v|ts|flv)$/i.test(name) || Boolean(file.thumbs);
+  return /\.(mp4|mkv|webm|mov|avi|m4v|ts|flv|wmv|mpeg|mpg|3gp)$/i.test(name) || Number(file.category) === 1;
 };
 
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 15000) {
@@ -63,7 +64,12 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 15000) {
     const response = await fetch(url, { ...options, signal: controller.signal });
     const text = await response.text();
     let data = null;
-    try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+    // TeraBox IDs can exceed Number.MAX_SAFE_INTEGER. Keep the original digits.
+    try {
+      data = text ? JSON.parse(text, (key, value, context) =>
+        typeof value === "number" && ["fs_id", "shareid", "share_id", "uk"].includes(key)
+          ? context.source : value) : null;
+    } catch { data = null; }
     return { response, data, text };
   } finally {
     clearTimeout(timer);
@@ -87,9 +93,43 @@ function normalizeCustomFile(file, fallbackPlatform, headers = {}) {
   };
 }
 
-export async function resolveTeraBox(rawUrl) {
+function teraBoxResolverFiles(data) {
+  // Accept plain metadata or a resolver's nested response, without forwarding session cookies.
+  const body = data.target_url_response ? data.target_url_response.body : data;
+  if (!body || typeof body !== "object" || body.error) {
+    throw Object.assign(new Error("The configured TeraBox resolver did not return video metadata."), { status: 502 });
+  }
+  const list = Array.isArray(body.files) ? body.files : Array.isArray(body.list) ? body.list : [body];
+  const videos = [];
+  for (const file of list) {
+    if (!file || typeof file !== "object" || Number(file.isdir) === 1 || file.is_dir === true) continue;
+    const name = file.server_filename || file.filename || file.title || "";
+    if (typeof name !== "string" || /\.(jpe?g|png|webp|gif|avif|bmp|txt|pdf|zip)$/i.test(name)) continue;
+    const links = [file.dlink, file.downloadLink, file.download_url, file.direct_link, file.stream_url, file.url];
+    const link = links.find(value => {
+      if (typeof value !== "string" || !URL.canParse(value)) return false;
+      const parsed = new URL(value);
+      return ["https:", "http:"].includes(parsed.protocol) && !parsed.username && !parsed.password &&
+        !/\.(m3u8|mpd)$/i.test(parsed.pathname);
+    });
+    if (!link) continue;
+    const video = normalizeCustomFile({ ...file, dlink: link }, "TeraBox");
+    // A transcoded stream may differ in size from the original file.
+    if (link === file.stream_url && link !== file.direct_link) video.sizeBytes = 0;
+    videos.push(video);
+  }
+  if (!videos.length) {
+    throw Object.assign(new Error("The TeraBox resolver returned no direct video files. Playlist links require a separate media player."), { status: 422 });
+  }
+  return videos;
+}
+
+export async function resolveTeraBox(rawUrl, selectedId = null) {
   const customApi = process.env.TERABOX_API_URL;
   if (customApi) {
+    if (selectedId !== null) {
+      throw Object.assign(new Error("Check the share again to refresh its download links."), { status: 409 });
+    }
     const endpoint = new URL(customApi);
     endpoint.searchParams.set("url", rawUrl);
     const { response, data } = await fetchJsonWithTimeout(endpoint.href, {
@@ -98,18 +138,17 @@ export async function resolveTeraBox(rawUrl) {
     if (!response.ok || !data) {
       throw Object.assign(new Error("The configured TeraBox resolver did not return a valid response."), { status: 502 });
     }
-    const list = Array.isArray(data.files) ? data.files : Array.isArray(data.list) ? data.list : [data];
-    const videos = list.map((item) => normalizeCustomFile(item, "TeraBox")).filter((item) => item.downloadUrl);
-    if (!videos.length) {
-      throw Object.assign(new Error("No playable video link was returned for this TeraBox URL."), { status: 422 });
-    }
-    return videos;
+    return teraBoxResolverFiles(data);
   }
 
   let finalUrl = rawUrl;
+  const useCli = usesTeraBoxCli(rawUrl);
   let pageHtml = "";
   const cookieJar = new Map();
-  if (process.env.TERABOX_COOKIE) {
+  const cookieHost = process.env.TERABOX_COOKIE_HOST;
+  const shareOrigin = new URL(rawUrl).origin;
+  if (process.env.TERABOX_COOKIE && shareOrigin.startsWith("https://") &&
+      (!cookieHost || shareOrigin === `https://${cookieHost}`)) {
     const rawCookie = process.env.TERABOX_COOKIE.trim();
     if (rawCookie.includes("=")) {
       for (const pair of rawCookie.split(";")) {
@@ -120,6 +159,7 @@ export async function resolveTeraBox(rawUrl) {
       cookieJar.set("ndus", rawCookie);
     }
   }
+  const hasWebSession = cookieJar.has("ndus");
   const serializeCookies = () => [...cookieJar.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
   const captureSetCookies = (res) => {
     const setCookies = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [];
@@ -147,8 +187,13 @@ export async function resolveTeraBox(rawUrl) {
         ...(cookieJar.size ? { Cookie: serializeCookies() } : {})
       }
     });
-    if (initial.url) finalUrl = initial.url;
-    captureSetCookies(initial);
+    const sameOrigin = !initial.url || new URL(initial.url).origin === shareOrigin;
+    // Keep authenticated API requests on the configured host, even if the page redirects.
+    if (sameOrigin || (!hasWebSession && isTeraBoxUrl(initial.url))) {
+      if (initial.url) finalUrl = initial.url;
+      if (!sameOrigin) cookieJar.clear();
+      captureSetCookies(initial);
+    }
     if (initial.ok) pageHtml = await initial.text();
   } catch {
     // Fall back to original URL if redirect resolution fails
@@ -185,7 +230,8 @@ export async function resolveTeraBox(rawUrl) {
   let jsToken = extractJsToken(pageHtml);
   if (!jsToken) {
     try {
-      const sharePageRes = await fetch(`https://${host}/sharing/link?surl=${shortKey}`, {
+      const sharePageRes = await fetch(`https://${host}/sharing/link?surl=${encodeURIComponent(shortKey)}`, {
+        signal: AbortSignal.timeout(12000),
         method: "GET",
         redirect: "follow",
         headers: {
@@ -194,7 +240,7 @@ export async function resolveTeraBox(rawUrl) {
           ...(cookieJar.size ? { Cookie: serializeCookies() } : {})
         }
       });
-      captureSetCookies(sharePageRes);
+      if (!sharePageRes.url || new URL(sharePageRes.url).origin === `https://${host}`) captureSetCookies(sharePageRes);
       if (sharePageRes.ok) {
         const shareHtml = await sharePageRes.text();
         if (shareHtml.length > pageHtml.length) pageHtml = shareHtml;
@@ -233,7 +279,7 @@ export async function resolveTeraBox(rawUrl) {
     if (!response.ok || !data) {
       throw Object.assign(new Error("TeraBox did not return a valid file list. Check that the link is public."), { status: 422 });
     }
-    if (data.errno && data.errno !== 0) {
+    if (Number(data.errno || 0) !== 0) {
       throw Object.assign(
         new Error(`TeraBox refused access (errno ${data.errno}). Check TERABOX_COOKIE or configure TERABOX_API_URL.`),
         { status: 422 }
@@ -247,6 +293,7 @@ export async function resolveTeraBox(rawUrl) {
   };
 
   let shareMeta = { shareid: null, uk: null, sign: null, timestamp: null };
+  const infoLinks = new Map();
   try {
     const infoUrl = new URL(`https://${host}/api/shorturlinfo`);
     infoUrl.searchParams.set("app_id", "250528");
@@ -259,9 +306,14 @@ export async function resolveTeraBox(rawUrl) {
     const { response, data } = await fetchJsonWithTimeout(infoUrl.href, { headers });
     captureSetCookies(response);
     if (cookieJar.size) headers.Cookie = serializeCookies();
-    if (response.ok && data && (!data.errno || data.errno === 0)) {
+    if (response.ok && data && Number(data.errno || 0) === 0) {
+      if (Array.isArray(data.list)) {
+        for (const file of data.list) {
+          if (file?.fs_id && file.dlink) infoLinks.set(String(file.fs_id), file.dlink);
+        }
+      }
       shareMeta = {
-        shareid: data.shareid || null,
+        shareid: data.shareid || data.share_id || null,
         uk: data.uk || null,
         sign: data.sign || null,
         timestamp: data.timestamp || null
@@ -292,30 +344,39 @@ export async function resolveTeraBox(rawUrl) {
           queue.push({ dir: entry.path, depth: depth + 1 });
         }
       } else if (entry) {
+        if (!entry.dlink && infoLinks.has(String(entry.fs_id))) {
+          entry.dlink = infoLinks.get(String(entry.fs_id));
+        }
         allFiles.push(entry);
       }
     }
   }
 
-  const candidates = allFiles.filter(isVideoEntry);
-  const chosenFiles = candidates.length ? candidates : allFiles;
+  const chosenFiles = allFiles.filter(file => isVideoEntry(file) &&
+    (selectedId === null || String(file.fs_id) === selectedId));
+  if (selectedId !== null && chosenFiles.length !== 1) {
+    throw Object.assign(new Error("This video could not be identified in the folder. Check the share again."), { status: 404 });
+  }
+  if (!chosenFiles.length) {
+    throw Object.assign(new Error("No videos were found in this TeraBox share."), { status: 422 });
+  }
   let downloadErrno = null;
 
-  if (chosenFiles.some((f) => !f.dlink && f.fs_id) && shareMeta.shareid && shareMeta.uk && shareMeta.sign && shareMeta.timestamp) {
-    const fids = chosenFiles.filter((f) => !f.dlink && f.fs_id).map((f) => f.fs_id);
+  const pending = chosenFiles.filter(f => !f.dlink && /^\d+$/.test(f.fs_id));
+  if ((!useCli || hasWebSession) && pending.length && shareMeta.shareid && shareMeta.uk && shareMeta.sign && shareMeta.timestamp) {
     try {
       const dlUrl = new URL(`https://${host}/share/download`);
       dlUrl.searchParams.set("app_id", "250528");
       dlUrl.searchParams.set("web", "1");
       dlUrl.searchParams.set("channel", "dubox");
       dlUrl.searchParams.set("clienttype", "0");
+      dlUrl.searchParams.set("shareid", String(shareMeta.shareid));
       dlUrl.searchParams.set("sign", String(shareMeta.sign));
       dlUrl.searchParams.set("timestamp", String(shareMeta.timestamp));
       if (jsToken) dlUrl.searchParams.set("jsToken", jsToken);
       const body = new URLSearchParams({
-        encrypt: "0",
-        extra: JSON.stringify({ sekey: "" }),
-        fid_list: JSON.stringify(fids),
+        nozip: "0",
+        fid_list: `[${pending.map(file => file.fs_id).join(",")}]`,
         primaryid: String(shareMeta.shareid),
         product: "share",
         uk: String(shareMeta.uk)
@@ -325,9 +386,13 @@ export async function resolveTeraBox(rawUrl) {
         headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded" },
         body
       });
+      captureSetCookies(response);
+      if (cookieJar.size) headers.Cookie = serializeCookies();
       if (response.ok && data) {
-        if (data.errno && data.errno !== 0) {
+        if (Number(data.errno || 0) !== 0) {
           downloadErrno = data.errno;
+        } else if (pending.length === 1 && data.dlink) {
+          pending[0].dlink = data.dlink;
         } else if (Array.isArray(data.list)) {
           const byId = new Map(data.list.map((row) => [String(row.fs_id), row.dlink]));
           for (const file of chosenFiles) {
@@ -342,26 +407,19 @@ export async function resolveTeraBox(rawUrl) {
     }
   }
 
-  const items = chosenFiles
-    .map((file) => normalizeCustomFile(file, "TeraBox", {
+  const items = chosenFiles.map(file => ({
+    fileId: /^\d+$/.test(file.fs_id) ? String(file.fs_id) : null,
+    ...normalizeCustomFile(file, "TeraBox", {
       Referer: `https://${host}/`,
       "User-Agent": DEFAULT_UA,
-      ...(headers.Cookie ? { Cookie: headers.Cookie } : {})
-    }))
-    .filter((item) => item.downloadUrl);
+      ...(headers.Cookie && isTeraBoxUrl(file.dlink) && new URL(file.dlink).origin === headers.Origin ? { Cookie: headers.Cookie } : {})
+    })
+  }));
 
-  if (!items.length) {
-    const details = [
-      `cookie=${cookieJar.has("ndus") ? "yes" : "no"}`,
-      `jsToken=${jsToken ? "yes" : "no"}`,
-      ...(jsToken ? [] : [`htmlLen=${pageHtml.length}`]),
-      `sign=${shareMeta.sign ? "yes" : "no"}`,
-      ...(downloadErrno !== null ? [`dlErrno=${downloadErrno}`] : [])
-    ].join(", ");
-    const message = allFiles.length > 0
-      ? `Found ${allFiles.length} file(s) in this TeraBox share, but TeraBox omitted direct video links (${details}). Try refreshing TERABOX_COOKIE or configure TERABOX_API_URL.`
-      : "No files were found in this TeraBox share folder.";
-    throw Object.assign(new Error(message), { status: 422 });
+  if (items.length === 1 && !items[0].downloadUrl && ((!useCli && selectedId !== null) || !items[0].fileId)) {
+    const reason = downloadErrno === null ? "" : ` (TeraBox error ${downloadErrno})`;
+    const message = `TeraBox did not provide a download link for this video${reason}. Open the share in TeraBox and sign in if prompted.`;
+    throw Object.assign(new Error(message), { status: 422, code: "TERABOX_NO_LINK" });
   }
   return items;
 }
@@ -457,6 +515,10 @@ export async function downloadDirectUrl({ target, outputPath, onProgress, signal
   const response = await fetch(target.url, { headers, redirect: "follow", signal });
   if (!response.ok || !response.body) {
     throw new Error(`Direct download failed (${response.status}).`);
+  }
+  if (/^(text\/html|application\/json|application\/dash\+xml|(?:application|audio)\/(?:vnd\.apple\.|x-)?mpegurl)\b/i.test(response.headers.get("content-type") || "")) {
+    await response.body.cancel();
+    throw new Error("The source returned a page or playlist instead of a video file. Check the original share.");
   }
   const total = Number(response.headers.get("content-length") || 0);
   let received = 0;

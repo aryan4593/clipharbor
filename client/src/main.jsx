@@ -16,7 +16,7 @@ const api = async (path, options) => {
     try { body = JSON.parse(text); } catch { body = null; }
   }
   if (!response.ok) {
-    if (body?.error) throw new Error(body.error);
+    if (body?.error) throw Object.assign(new Error(body.error), { code: body.code });
     if ([502, 503, 504].includes(response.status)) {
       throw new Error("The server is waking up or timed out. Please wait a few seconds and try again.");
     }
@@ -38,6 +38,7 @@ function App() {
   const [selected, setSelected] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [shareUrl, setShareUrl] = useState(null);
   const [jobs, setJobs] = useState([]);
   const [library, setLibrary] = useState(null);
   const [toast, setToast] = useState("");
@@ -75,6 +76,7 @@ function App() {
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(""), 2600); return () => clearTimeout(timer); }, [toast]);
 
   function setUrl(value) {
+    setShareUrl(null);
     setUrlValue(value);
     setVideo(null);
     setError("");
@@ -84,6 +86,7 @@ function App() {
 
   async function analyze(event) {
     event.preventDefault();
+    setShareUrl(null);
     if (!url.trim()) {
       event.currentTarget.querySelector("input").focus();
       return setError("Paste a public video URL first.");
@@ -91,8 +94,12 @@ function App() {
     setError(""); setLoading(true); setVideo(null); setStreamingFormat(null); setStreamError("");
     try {
       const result = await api("/api/analyze", { method: "POST", body: JSON.stringify({ url }) });
-      setVideo(result); setSelected(result.formats[0]?.id || null);
-    } catch (err) { setError(err.message); }
+      setVideo(result);
+      setSelected((result.formats.find(f => f.available !== false) ?? result.formats[0])?.id || null);
+    } catch (err) {
+      setError(err.message);
+      if (err.code === "TERABOX_NO_LINK" && /^https?:\/\//i.test(url)) setShareUrl(url);
+    }
     finally { setLoading(false); }
   }
   async function paste() {
@@ -100,19 +107,22 @@ function App() {
     catch { setToast("Clipboard unavailable. Paste the link in the URL field."); }
   }
   async function startDownload() {
-    if (!video || !selected || starting) return;
+    if (!video || !canDownload || starting) return;
     setStarting(true);
     setError("");
     try {
       const job = await api("/api/downloads", { method: "POST", body: JSON.stringify({ url: video.sourceUrl, formatId: selected }) });
       setJobs(current => [job, ...current.filter(item => item.id !== job.id)]);
-      setUrl("");
+      if (!video.isFolder) setUrl("");
       document.getElementById("library")?.scrollIntoView({ block: "start" });
     } catch (err) { setError(err.message); }
     finally { setStarting(false); }
   }
   const quality = video?.formats.find((format) => format.id === selected);
-  const streamTarget = quality?.streamUrl ? quality : video?.formats.find((format) => format.streamUrl) || null;
+  const canDownload = quality && (quality.available !== false || quality.requestable);
+  const cliDownload = quality?.requestable && video?.cliSignedIn !== undefined;
+  const thumbnail = video?.isFolder ? quality?.thumbnail : video?.thumbnail;
+  const streamTarget = quality?.streamUrl ? quality : video?.isFolder ? null : video?.formats.find((format) => format.streamUrl) || null;
   function toggleStream() {
     if (!streamTarget) return;
     setStreamError("");
@@ -163,6 +173,7 @@ function App() {
         </form>
         {slowNotice && <p className="notice" role="status">The server is starting up and checking the link. This can take up to 30 seconds on your first visit.</p>}
         {error && !video && <p className="error" id="error" role="alert"><AlertCircle size={18} aria-hidden="true" />{error}</p>}
+        {shareUrl && <p className="notice"><a href={shareUrl} target="_blank" rel="noopener noreferrer">Open share in TeraBox ↗</a></p>}
         <div className="platforms" role="group" aria-label="Supported platforms">
           {platforms.map(platform => <span key={platform}>
             <svg width="16" height="16" fill="currentColor" aria-hidden="true">
@@ -178,41 +189,58 @@ function App() {
 
       {video && <section className="result" aria-label="Video details">
         <div className="preview">
-          {video.thumbnail ? <img src={video.thumbnail} alt="" /> : <Film size={32} aria-hidden="true" />}
+          {thumbnail ? <img src={thumbnail} alt="" /> : <Film size={32} aria-hidden="true" />}
           <span>{duration(video.duration)}</span>
         </div>
         <div className="info">
-          <h2>{video.title}</h2>
-          <p>{video.uploader} on {video.platform}</p>
+          <h2>{video.isFolder ? quality?.note : video.title}</h2>
+          <p>{video.isFolder ? `${video.formats.length} videos in this ${video.platform} share` : `${video.uploader} on ${video.platform}`}</p>
         </div>
         <fieldset disabled={starting}>
-          <legend>Choose a quality</legend>
-          <p>Formats shown are for the source video. ClipHarbor merges separate video and audio tracks into MP4.</p>
+          <legend>{video.isFolder ? "Choose a video" : video.platform === "TeraBox" ? "Video file" : "Choose a quality"}</legend>
+          {!video.isFolder && video.platform !== "TeraBox" && <p>Formats shown are for the source video. ClipHarbor merges separate video and audio tracks into MP4.</p>}
           <div className="qualities">
             {video.formats.map(format => <button type="button" className="quality" key={format.id}
-              aria-pressed={selected === format.id} onClick={() => setSelected(format.id)}>
+              aria-pressed={selected === format.id} onClick={() => {
+                setSelected(format.id);
+                setError("");
+                if (video.isFolder && !format.streamUrl) {
+                  setStreamingFormat(null);
+                  setStreamError("");
+                } else if (streamingFormat && format.streamUrl && streamingFormat.id !== format.id) {
+                  setStreamError("");
+                  setStreamingFormat(format);
+                }
+              }}>
               <strong>{format.label} {format.extension.toUpperCase()}</strong>
               {selected === format.id && <Check size={18} aria-hidden="true" />}
               <span>{format.note}</span>
               <span>{format.size}</span>
+              {format.available === false && <span>{format.requestable ? (video.cliSignedIn !== undefined ? "TeraBox CLI" : "Requires a link from TeraBox") : "Direct download unavailable"}</span>}
             </button>)}
           </div>
         </fieldset>
+        {quality?.requestable && <div className="transfer-help">
+          {cliDownload && !video.cliSignedIn && <p>Sign in once from PowerShell in the project folder. Run <code>npm.cmd run terabox:login</code>, complete sign-in in your browser, then click Download.</p>}
+          {quality.desktopRecommended && <p>For this file size, you can also use <a className="file-link" href="https://www.terabox.com/terabox-cloud-storage-for-pc-free-download" target="_blank" rel="noopener noreferrer">TeraBox for PC</a>. Open the share, select the file above and choose Download.</p>}
+        </div>}
         <div className="save-panel">
           <span>Selected <strong>{quality?.label} {quality?.extension.toUpperCase()}</strong> {quality?.size}</span>
           <div className="save-actions">
+            {quality?.available === false && <a className="file-link" href={video.sourceUrl} target="_blank" rel="noopener noreferrer">Open share in {video.platform} ↗</a>}
             {streamTarget && <button type="button" className="secondary" onClick={toggleStream}>
               {streamingFormat ? <X size={18} aria-hidden="true" /> : <Play size={18} aria-hidden="true" />}
               {streamingFormat ? "Hide player" : "Stream"}
             </button>}
-            <button type="button" className="primary" onClick={startDownload} disabled={!quality || starting} aria-busy={starting}>
-              <Download size={18} aria-hidden="true" />{starting ? "Starting…" : "Download"}
-            </button>
+            {canDownload && <button type="button" className="primary" onClick={startDownload} disabled={starting} aria-busy={starting}>
+              {starting ? <LoaderCircle className="spin" size={18} aria-hidden="true" /> : <Download size={18} aria-hidden="true" />}
+              {starting ? (quality.requestable && !cliDownload ? "Requesting link…" : "Starting…") : video.isFolder ? `Download ${quality.label}` : "Download"}
+            </button>}
           </div>
         </div>
         {streamingFormat && <div className="stream-player">
           <video key={streamingFormat.streamUrl} src={streamingFormat.streamUrl} controls playsInline preload="metadata"
-            poster={video.thumbnail || undefined}
+            poster={thumbnail || undefined}
             onError={() => setStreamError("Couldn’t play this stream in your browser. Try downloading the file instead.")} />
           <p className="stream-note">
             Streaming {streamingFormat.label} {streamingFormat.extension.toUpperCase()} directly without saving to the server.
@@ -252,11 +280,11 @@ function App() {
             <strong>{job.downloadName || (job.status === "failed" ? "Couldn’t download" : "Preparing your download")}</strong>
             {job.status === "failed" ? <span className="error">{job.error}</span> :
               job.status === "complete" ? <span>Ready to save</span> :
-                <progress value={job.progress} max="100" aria-label="Download progress" />}
+                <progress value={job.progress ?? undefined} max="100" aria-label="Download progress" />}
           </div>
           {job.downloadUrl ? <a className="file-link" href={job.downloadUrl} download={job.downloadName || true}>
             <Download size={16} aria-hidden="true" />Save to device
-          </a> : job.status !== "failed" && <span className="status">{job.status === "queued" ? "Queued" : `${job.progress}%`}</span>}
+          </a> : job.status !== "failed" && <span className="status">{job.status === "queued" ? "Queued" : job.progress == null ? "Downloading" : `${job.progress}%`}</span>}
         </article>)}
         {files.map(file => <a className="library-file" href={file.url} download={file.name} key={file.url}>
           <Film size={20} aria-hidden="true" /><span>{file.name}</span><Download size={18} aria-hidden="true" />

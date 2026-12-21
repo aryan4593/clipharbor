@@ -8,6 +8,7 @@
     "dev": "concurrently -n server,client -c cyan,magenta \"npm run dev -w server\" \"npm run dev -w client\"",
     "build": "npm run build -w client",
     "start": "npm run start -w server",
+    "terabox:login": "npm run terabox:login -w server",
     "lint": "npm run lint -w client",
     "test": "node --test"
   },

@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "node --watch src/index.js",
+    "terabox:login": "node src/terabox-login.js",
     "start": "node src/index.js"
   },
   "dependencies": {

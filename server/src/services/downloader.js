@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { nanoid } from "nanoid";
+import { cliSignedIn, downloadTeraBoxFile, usesTeraBoxCli } from "./terabox-cli.js";
 import { downloadDirectUrl, isDiskwalaUrl, isTeraBoxUrl, resolveDiskwala, resolveTeraBox, safeFileName } from "./resolvers.js";
 
 const jobs = new Map();
@@ -28,6 +29,7 @@ const isYouTubeUrl = (url) => {
 };
 const baseYtdlpArgs = (url) => {
   const args = ["--socket-timeout", "15", "--encoding", "utf-8"];
+  if (process.env.FFMPEG_LOCATION) args.push("--ffmpeg-location", process.env.FFMPEG_LOCATION);
   if (process.env.YTDLP_PROXY) args.push("--proxy", process.env.YTDLP_PROXY);
   if (cookiesFile) args.push("--cookies", cookiesFile);
   if (isYouTubeUrl(url)) {
@@ -127,6 +129,7 @@ export async function inspectVideo(input) {
   if (isTeraBoxUrl(url) || isDiskwalaUrl(url)) {
     const resolved = isTeraBoxUrl(url) ? await resolveTeraBox(url) : await resolveDiskwala(url);
     const primary = resolved[0];
+    const cli = usesTeraBoxCli(url) && resolved.some(item => !item.downloadUrl && item.fileId);
     const formats = resolved.map((item, idx) => {
       const token = registerDirectStream({
         url: item.downloadUrl,
@@ -134,19 +137,26 @@ export async function inspectVideo(input) {
         ext: item.ext,
         title: item.title
       });
+      const requestable = !token && Boolean(item.fileId);
       return {
-        id: `direct:${token}`,
+        id: token ? `direct:${token}` : requestable ? `terabox:${item.fileId}` : `unavailable:${idx}`,
+        requestable,
+        desktopRecommended: requestable && item.sizeBytes >= 50 * 1024 * 1024,
+        available: Boolean(token),
+        thumbnail: item.thumbnail,
         label: resolved.length > 1 ? `Video ${idx + 1}` : "Original",
         height: 0,
         extension: item.ext || "mp4",
         size: readableBytes(item.sizeBytes, false),
         hasAudio: true,
         streamUrl: token ? `/api/stream/${token}` : null,
-        note: resolved.length > 1 ? item.title : "Direct video + audio"
+        note: resolved.length > 1 ? item.title : token ? "Direct video + audio" : item.title
       };
     });
     return {
       sourceUrl: url,
+      isFolder: resolved.length > 1,
+      cliSignedIn: cli ? await cliSignedIn() : undefined,
       platform: primary.platform,
       title: primary.title,
       thumbnail: primary.thumbnail,
@@ -164,8 +174,11 @@ export async function inspectVideo(input) {
     if (message) throw Object.assign(new Error(message), { status: 422 });
     throw error;
   }
-  const formats = (info?.formats || [])
-    .filter((f) => f.vcodec !== "none" && f.height)
+  // Direct video files often have no resolution metadata until playback.
+  const videos = (info?.formats || []).filter(f => f.vcodec !== "none" && f.format_id);
+  const sized = videos.filter(f => f.height);
+  const formats = (sized.length ? sized : videos.filter(f =>
+    /^https?:\/\//i.test(f.url) && /^(mp4|webm|mkv|mov|m4v|avi|flv)$/i.test(f.ext)))
     // The first source for a resolution can be a low-frame-rate preview stream.
     .sort((a, b) => b.height - a.height ||
       (b.fps || 0) - (a.fps || 0) ||
@@ -173,8 +186,8 @@ export async function inspectVideo(input) {
       Number(!!b.filesize) - Number(!!a.filesize))
     .map((f) => ({
       id: f.format_id,
-      label: `${f.height}p${f.fps && f.fps > 30 ? ` · ${f.fps}fps` : ""}`,
-      height: f.height,
+      label: f.height ? `${f.height}p${f.fps && f.fps > 30 ? ` · ${f.fps}fps` : ""}` : "Original",
+      height: f.height || 0,
       extension: f.ext || "mp4",
       size: readableBytes(f.filesize || f.filesize_approx, f.acodec === "none"),
       hasAudio: f.acodec !== "none",
@@ -199,12 +212,23 @@ export async function inspectVideo(input) {
 
 export async function createDownload({ url: input, formatId, downloadsDir }) {
   const url = safeUrl(input);
-  if (typeof formatId === "string" && formatId.startsWith("direct:")) {
-    const token = formatId.slice("direct:".length);
-    const target = getStreamTarget(token);
+  const fileId = isTeraBoxUrl(url) && typeof formatId === "string" && /^terabox:(\d+)$/.exec(formatId)?.[1];
+  let target;
+  if (fileId) {
+    const [file] = await resolveTeraBox(url, fileId);
+    if (!file.downloadUrl && usesTeraBoxCli(url) && !(await cliSignedIn())) {
+      throw Object.assign(new Error("Sign in to the TeraBox CLI on this PC, then click Download again."), { status: 401 });
+    }
+    target = usesTeraBoxCli(url) && !file.downloadUrl
+      ? { cli: true, title: file.title, sizeBytes: file.sizeBytes }
+      : { url: safeUrl(file.downloadUrl), headers: file.headers, title: file.title, ext: file.ext };
+  } else if (typeof formatId === "string" && formatId.startsWith("direct:")) {
+    target = getStreamTarget(formatId.slice("direct:".length));
     if (!target) {
       throw Object.assign(new Error("That direct link expired. Check the video link again."), { status: 404 });
     }
+  }
+  if (target) {
     const id = nanoid(10);
     const staging = await mkdtemp(join(downloadsDir, ".work-"));
     const cleanName = safeFileName(target.title || `video.${target.ext || "mp4"}`);
@@ -213,11 +237,16 @@ export async function createDownload({ url: input, formatId, downloadsDir }) {
     jobs.set(id, job);
     (async () => {
       try {
-        await downloadDirectUrl({
-          target,
-          outputPath: join(staging, fileName),
-          onProgress: (pct) => { job.progress = pct; }
-        });
+        const outputPath = join(staging, fileName);
+        if (target.cli) {
+          job.progress = null;
+          await downloadTeraBoxFile({ url, fileId, staging, outputPath, sizeBytes: target.sizeBytes });
+        } else {
+          await downloadDirectUrl({
+            target, outputPath,
+            onProgress: (pct) => { job.progress = pct; }
+          });
+        }
         await rename(join(staging, fileName), join(downloadsDir, fileName));
         job.status = "complete";
         job.progress = 100;
@@ -233,7 +262,7 @@ export async function createDownload({ url: input, formatId, downloadsDir }) {
     })();
     return job;
   }
-  if (typeof formatId !== "string" || !formatId || /[\s,/+\[\]()\0]/.test(formatId)) {
+  if (isTeraBoxUrl(url) || isDiskwalaUrl(url) || typeof formatId !== "string" || !formatId || /[\s,/+\[\]()\0]/.test(formatId)) {
     throw Object.assign(new Error("Select an available video quality."), { status: 400 });
   }
   const id = nanoid(10);
