@@ -26,6 +26,19 @@ function mockDownloader(t) {
   return child;
 }
 
+test("direct video without resolution is available as Original, excluding audio-only streams", async t => {
+  const child = mockDownloader(t);
+  const result = inspectVideo(url);
+  child.stdout.end(JSON.stringify({ formats: [
+    { format_id: "audio", ext: "mp4", vcodec: "none", url: url + "/audio.mp4" },
+    { format_id: "mp4", ext: "mp4", url: url + "/sample.mp4" }
+  ] }));
+  child.emit("close", 0);
+  const { formats } = await result;
+  assert.deepEqual(formats.map(f => [f.id, f.label]), [["mp4", "Original"]]);
+  assert.equal(getStreamTarget(formats[0].streamUrl.split("/").pop()).url, url + "/sample.mp4");
+});
+
 test("an unknown file size is not a zero-byte download", async t => {
   const child = mockDownloader(t);
   const result = inspectVideo(url);

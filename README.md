@@ -48,6 +48,19 @@ npm run dev
 Open [http://localhost:5173](http://localhost:5173). The Vite app proxies API requests to the Express service at port 8787.
 
 To use a specific downloader, copy `server/.env.example` to `server/.env`, set `YTDLP_BINARY` to the executable path and restart the server.
+If FFmpeg is outside your PATH, set `FFMPEG_LOCATION` in the same file. Relative paths start in `server/` when running via npm.
+
+### TeraBox shared folders on a local PC
+
+ClipHarbor can use the [TeraBox CLI](https://github.com/terabox-storage/skills/blob/main/terabox-storage/reference/terabox-commands.md) for a specific share when the web API lists videos without download links. Use a trusted CLI installation with the `share-download --fsid` command. Set `TERABOX_CLI` to its executable and `TERABOX_CLI_SHARE_URL` to the exact share URL in `server/.env`. This mode limits the server to localhost.
+
+Run `npm.cmd run terabox:login` in the project folder and complete the TeraBox sign-in. Keep authorization codes private. Restart the server after changing its configuration, paste the configured link, and select a video. Downloads depend on TeraBox account permissions. A browser cookie does not sign the CLI in.
+
+### Optional TeraBox resolver
+
+Set `TERABOX_API_URL` only for a trusted service. ClipHarbor sends it a GET request with the share URL in the `url` query parameter. This takes precedence over local TeraBox resolution. The service receives the share URL without your TeraBox cookies.
+
+The response can contain a `list` or `files` array, either at the top level or inside `target_url_response.body`. Each video can have a `server_filename`, `size`, and `direct_link` or a `stream_url` pointing to a video file. ClipHarbor skips playlist URLs. This supports the metadata format of [TeraBox-Video-Downloader](https://github.com/rishi058/TeraBox-Video-Downloader/blob/main/teraboxDL/terabox_dl.py). Its separate POST proxy requires an adapter for ClipHarbor's GET interface.
 
 ### YouTube and Instagram
 

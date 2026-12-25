@@ -221,8 +221,11 @@ legend { padding: 0; font-weight: 600; }
 }
 .quality[aria-pressed="true"] span { color: inherit; }
 .save-panel { flex-wrap: wrap; }
+.transfer-help { grid-column: 1 / -1; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.transfer-help p + p { margin-top: var(--space-sm); }
+.transfer-help code { font-weight: 600; }
 .save-panel strong { color: var(--color-ink); margin-inline: var(--space-2xs); }
-.save-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+.save-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
 .stream-player {
   display: grid;
   gap: var(--space-xs);
